@@ -45,7 +45,7 @@ Memoria persistente del proyecto. Cada sesión termina actualizando este archivo
 - 2026-11-24 · n8n: flujo «R4 · Documentos IA» creado (`gUA6g2oMcFreH02c`, sin publicar). El repo de GitHub es público: `raw.githubusercontent.com/aresiaagency-boop/R4-/main/…` se puede leer desde la pestaña de n8n (útil para migrar con el schema del repo sin pegarlo).
 
 - 2026-11-24 · v1.5 EN PRODUCCIÓN: GitHub con el schema v1.5 (sha256 3dc1bb4c… igual al local), Vercel sirve v1.5 (portal con 3 puertas, /api/r4 y /api/doc → 401 sin sesión). BD migrada con «R4 · Setup DB (esquema v1.5 · Equipo y Clientes)» leyendo el schema de GitHub raw (ejecución 45, 19 tablas). Comprobación de solo lectura en producción: 11 tablas nuevas, 7 partidas (todas sin precio), 0 obras, permisos de encargado correctos, sin actor → auth:false, r4_laborables OK. Flujo temporal de comprobación archivado (`WG0rNfzqVR6XbPaS`).
-- 2026-11-24 · «R4 · Documentos IA» publicado por RHC, pero le faltaba la conexión «Leer resultado → Responder» (n8n respondía 500 «No Respond to Webhook node found»). Corregido en el borrador (PATCH) y en el repo; falta volver a pulsar Publish.
+- 2026-11-24 · «R4 · Documentos IA» publicado por RHC, pero le faltaba la conexión «Leer resultado → Responder» (n8n respondía 500 «No Respond to Webhook node found»). Corregido en el borrador (PATCH) y en el repo; RHC lo republicó: a las 19:11 UTC el webhook `r4-doc` responde 403 sin clave (autenticación activa, Responder conectado).
 
 ## Intentos fallidos
 
@@ -72,7 +72,26 @@ Memoria persistente del proyecto. Cada sesión termina actualizando este archivo
 - Chrome puede servir el app.js antiguo desde caché al navegar → assets con `?v=` en index.html.
 - La extensión no tiene permiso en accounts.google.com: el login real con Google lo prueba RHC.
 
-## Última sesión (2026-11-24 · v1.5 Equipo y Clientes)
+- 2026-11-30 · Formato de presupuesto de R4 (Excel de mediciones del arquitecto, serie R4-26083): columnas Cod·Ud·CONCEPTO·Uds·Long·Anchura·Alto·Med Parcial·Med Total·Precio Unit·Precio Total; CAPITULO n + memoria; subcapítulos «n.m.-»; filas de % (base = suma de las líneas anteriores); reducciones en negativo; «RESUMEN DE PRESUPUESTO» y «FALTA:» por capítulo; «RESUMEN DE CAPÍTULOS» final. Documentado en `docs/PRESUPUESTOS_R4.md` (sin datos del cliente; el Excel real queda fuera del repo).
+- 2026-11-30 · v1.6 Presupuestos R4 construida y verificada en local: tests 20/20, test_flow §11 OK, eval acceso 125/125, eval importación 13/13, verify 101/101 (Google simulado, demo + en vivo, móvil, PDF A4). Verifier independiente: 0 críticos, 4 importantes y 10 menores, todos corregidos.
+- 2026-11-30 · Importador probado con el Excel real (no versionado): 54 partidas, 657 líneas de medición, 17 filas de %, 6 negativas; PEM del capítulo 5 = 1.091.343,07 € idéntico al Excel.
+- Sin acceso de escritura a GitHub desde la sesión (GH_TOKEN inválido): RHC sube el zip por la web.
+
+### Lecciones v1.6
+- JS `Math.round` redondea −x,5 hacia arriba y Postgres `round()` hacia fuera → `r2` con `toFixed(6)` y signo: totales idénticos en navegador y BD.
+- `numeric(12,3)` recortaba mediciones del arquitecto (175,129763) → `cantidad numeric(16,6)` (migración condicional por `numeric_scale`).
+- `color-scheme: dark` en `html` deja los márgenes del PDF en negro aunque el fondo sea blanco → `color-scheme: light` en `@media print`.
+- Una regla `.pp-shell` posterior anuló el `@media (max-width:1100px)` de `.crm-shell` (misma especificidad, gana la última) → columnas solo dentro de `@media (min-width…)`.
+- El mock de n8n pasaba el JSON como argumento de psql (límite ~128 KB por argumento) → ahora por stdin con dollar-quote.
+- Clave única con `fuente_ref` duplicaba el libro al reimportar con otro nombre → clave de libro = (año, código).
+- Si el verificador muere por timeout, la BD queda con usuarios creados → BD nueva antes de repetir (y `seed_demo.sql` para la Bandeja).
+
+## Última sesión (2026-11-30 · v1.6 Presupuestos R4)
+
+- Sección Presupuestos rediseñada: serie R4-AANNN, capítulos/subcapítulos con memoria, partidas con texto largo y mediciones (%), base de partidas con tres fuentes (R4 · libro por año · proyecto por cliente), importación de .xls/.xlsx/.bc3/pegado, ajustes de documento y serie, documento R4 con logo para imprimir/PDF, portal del cliente con su presupuesto.
+- Producción sigue en v1.5 hasta que RHC suba `R4-plataforma-v1.6.0.zip`. Después: refrescar «R4 · Setup DB» con el schema de GitHub raw, ejecutarlo y comprobar (r4_siguiente_serie() = R4-26084, 20 tablas).
+
+## Sesión 2026-11-24 · v1.5 Equipo y Clientes
 
 - Notas de voz → requisitos → v1.5 completa en local y verificada. Producción: BD aún en v1.4 (se migra con el schema del repo en cuanto esté en GitHub) y flujo «R4 · Documentos IA» creado sin publicar.
 - Pendiente de RHC: subir v1.5 a GitHub y publicar «R4 · Documentos IA». Después: ejecutar «R4 · Setup DB» con el schema v1.5 (desde GitHub raw) y verificar producción.
@@ -84,7 +103,8 @@ Memoria persistente del proyecto. Cada sesión termina actualizando este archivo
 
 ## Próximos pasos
 
-1. RHC: volver a pulsar **Publish** en «R4 · Documentos IA» (conexión del Responder corregida) y, cuando quiera, subir `R4-plataforma-v1.5.1.zip` (assets con versión y JSON del flujo corregido).
+1. RHC: subir `R4-plataforma-v1.6.0.zip` a GitHub (Vercel despliega solo). Justo después: migrar la BD de producción con el schema v1.6 (Setup DB) y verificar.
+1b. R4: cargar sus 50–60 partidas (Base R4 o Excel), el CIF y condiciones (Documento y serie) y el libro de precios del año (BC3/Excel).
 2. RHC: entrar con Google como Dirección y dar de alta personal de obra, tarifas y la facturación anual de referencia; secretaría y encargados entran por 02 · Equipo.
 4. R4: precios y fórmula de las partidas estándar (mecanoviga, viga castellana, apuntalamiento) y el checklist de 15 variables de mecanoviga.
 5. R4: crear el correo exclusivo de facturas de materiales → flujo Gmail «R4 · Materiales» (como ECO) que llame al lector de documentos y asigne por código de obra.

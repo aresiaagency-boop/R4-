@@ -98,3 +98,28 @@
 {"caso": "cliente·cert_set", "rol": "cliente", "estado": "activo", "op": "cert_set", "extra": {"obra_id": 999999, "importe": "1"}, "esperado": "prohibido"}
 {"caso": "pendiente·summary", "rol": "pendiente", "estado": "pendiente", "op": "summary", "extra": {}, "esperado": "sin_acceso"}
 {"caso": "bloqueado·summary", "rol": "tecnico", "estado": "bloqueado", "op": "summary", "extra": {}, "esperado": "sin_acceso"}
+{"caso": "direccion·partidas_buscar", "rol": "direccion", "estado": "activo", "op": "partidas_buscar", "extra": {"q": "viga"}, "esperado": "permitido"}
+{"caso": "tecnico·partidas_buscar", "rol": "tecnico", "estado": "activo", "op": "partidas_buscar", "extra": {"q": "viga"}, "esperado": "permitido"}
+{"caso": "comercial·partidas_buscar", "rol": "comercial", "estado": "activo", "op": "partidas_buscar", "extra": {"q": "viga"}, "esperado": "permitido"}
+{"caso": "administracion·partidas_buscar", "rol": "administracion", "estado": "activo", "op": "partidas_buscar", "extra": {"q": "viga"}, "esperado": "permitido"}
+{"caso": "encargado·partidas_buscar", "rol": "encargado", "estado": "activo", "op": "partidas_buscar", "extra": {"q": "viga"}, "esperado": "prohibido"}
+{"caso": "colaborador·partidas_buscar", "rol": "colaborador", "estado": "activo", "op": "partidas_buscar", "extra": {"q": "viga"}, "esperado": "prohibido"}
+{"caso": "cliente·partidas_buscar", "rol": "cliente", "estado": "activo", "op": "partidas_buscar", "extra": {"q": "viga"}, "esperado": "prohibido"}
+{"caso": "direccion·partidas_importar·libro", "rol": "direccion", "estado": "activo", "op": "partidas_importar", "extra": {"fuente": "libro", "anio": "2027", "partidas": []}, "esperado": "permitido"}
+{"caso": "tecnico·partidas_importar·libro", "rol": "tecnico", "estado": "activo", "op": "partidas_importar", "extra": {"fuente": "libro", "anio": "2027", "partidas": []}, "esperado": "permitido"}
+{"caso": "comercial·partidas_importar·libro", "rol": "comercial", "estado": "activo", "op": "partidas_importar", "extra": {"fuente": "libro", "anio": "2027", "partidas": []}, "esperado": "prohibido"}
+{"caso": "administracion·partidas_importar·libro", "rol": "administracion", "estado": "activo", "op": "partidas_importar", "extra": {"fuente": "libro", "anio": "2027", "partidas": []}, "esperado": "prohibido"}
+{"caso": "encargado·partidas_importar·libro", "rol": "encargado", "estado": "activo", "op": "partidas_importar", "extra": {"fuente": "libro", "anio": "2027", "partidas": []}, "esperado": "prohibido"}
+{"caso": "comercial·partidas_importar·proyecto", "rol": "comercial", "estado": "activo", "op": "partidas_importar", "extra": {"fuente": "proyecto", "fuente_ref": "R4-EVAL", "partidas": []}, "esperado": "permitido"}
+{"caso": "administracion·partidas_importar·proyecto", "rol": "administracion", "estado": "activo", "op": "partidas_importar", "extra": {"fuente": "proyecto", "fuente_ref": "R4-EVAL", "partidas": []}, "esperado": "prohibido"}
+{"caso": "colaborador·partidas_importar·proyecto", "rol": "colaborador", "estado": "activo", "op": "partidas_importar", "extra": {"fuente": "proyecto", "fuente_ref": "R4-EVAL", "partidas": []}, "esperado": "prohibido"}
+{"caso": "direccion·presupuesto_get", "rol": "direccion", "estado": "activo", "op": "presupuesto_get", "extra": {"id": 999999}, "esperado": "permitido"}
+{"caso": "administracion·presupuesto_get", "rol": "administracion", "estado": "activo", "op": "presupuesto_get", "extra": {"id": 999999}, "esperado": "permitido"}
+{"caso": "encargado·presupuesto_get", "rol": "encargado", "estado": "activo", "op": "presupuesto_get", "extra": {"id": 999999}, "esperado": "prohibido"}
+{"caso": "colaborador·presupuesto_get", "rol": "colaborador", "estado": "activo", "op": "presupuesto_get", "extra": {"id": 999999}, "esperado": "prohibido"}
+{"caso": "cliente·presupuesto_get·ajeno_no_disponible", "rol": "cliente", "estado": "activo", "op": "presupuesto_get", "extra": {"id": 999999}, "esperado": "permitido"}
+{"caso": "comercial·presupuesto_set·capitulos", "rol": "comercial", "estado": "activo", "op": "presupuesto_set", "extra": {"titulo": "Eval", "capitulos": [{"numero": "1", "lineas": []}]}, "esperado": "permitido"}
+{"caso": "administracion·presupuesto_set·capitulos", "rol": "administracion", "estado": "activo", "op": "presupuesto_set", "extra": {"titulo": "Eval", "capitulos": [{"numero": "1", "lineas": []}]}, "esperado": "prohibido"}
+{"caso": "encargado·presupuesto_set·capitulos", "rol": "encargado", "estado": "activo", "op": "presupuesto_set", "extra": {"titulo": "Eval", "capitulos": [{"numero": "1", "lineas": []}]}, "esperado": "prohibido"}
+{"caso": "tecnico·partida_set·nueva_r4", "rol": "tecnico", "estado": "activo", "op": "partida_set", "extra": {"codigo": "EVAL-01", "descripcion": "Partida de evaluación"}, "esperado": "permitido"}
+{"caso": "comercial·partida_set·nueva_r4", "rol": "comercial", "estado": "activo", "op": "partida_set", "extra": {"codigo": "EVAL-01", "descripcion": "Partida de evaluación"}, "esperado": "prohibido"}

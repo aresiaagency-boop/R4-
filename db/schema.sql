@@ -653,7 +653,23 @@ CREATE TABLE IF NOT EXISTS partidas (
   activo        boolean NOT NULL DEFAULT true,
   updated_at    timestamptz NOT NULL DEFAULT now()
 );
-CREATE UNIQUE INDEX IF NOT EXISTS partidas_codigo_uq ON partidas (lower(codigo));
+-- v1.6 · Base de partidas con tres fuentes:
+--   r4       → las 50-60 partidas redactadas por R4 (precio propio)
+--   libro    → libro de precios de la construcción, una edición por año (se importa cada año)
+--   proyecto → partidas del arquitecto / aparejador / ingeniero de una obra, para un cliente concreto
+ALTER TABLE partidas ADD COLUMN IF NOT EXISTS fuente text NOT NULL DEFAULT 'r4';
+ALTER TABLE partidas ADD COLUMN IF NOT EXISTS fuente_ref text;
+ALTER TABLE partidas ADD COLUMN IF NOT EXISTS anio int;
+ALTER TABLE partidas ADD COLUMN IF NOT EXISTS cliente_id bigint REFERENCES clientes(id) ON DELETE SET NULL;
+ALTER TABLE partidas ADD COLUMN IF NOT EXISTS descripcion_larga text;
+DO $do$ BEGIN
+  ALTER TABLE partidas ADD CONSTRAINT partidas_fuente_chk CHECK (fuente IN ('r4','libro','proyecto'));
+EXCEPTION WHEN duplicate_object THEN NULL; END $do$;
+-- Clave: libro → (año, código), el nombre de la edición no cuenta; proyecto → (nº de presupuesto, código); r4 → código
+DROP INDEX IF EXISTS partidas_codigo_uq;
+DROP INDEX IF EXISTS partidas_fuente_codigo_uq;
+CREATE UNIQUE INDEX IF NOT EXISTS partidas_fuente_clave_uq ON partidas (fuente, coalesce(anio, 0), lower(CASE WHEN fuente = 'proyecto' THEN coalesce(fuente_ref, '') ELSE '' END), lower(codigo));
+CREATE INDEX IF NOT EXISTS partidas_fuente_idx ON partidas (fuente, anio, cliente_id);
 INSERT INTO partidas (codigo, descripcion, unidad, familia) VALUES
   ('MV-01', 'Mecanoviga · refuerzo de vigueta (por metro de vigueta)', 'ml', 'Mecanoviga'),
   ('AP-01', 'Apuntalamiento provisional de forjado', 'm²', 'Auxiliares'),
@@ -681,6 +697,20 @@ CREATE TABLE IF NOT EXISTS presupuestos (
   updated_at      timestamptz NOT NULL DEFAULT now()
 );
 CREATE UNIQUE INDEX IF NOT EXISTS presupuestos_codigo_uq ON presupuestos (lower(codigo));
+DO $do$ BEGIN   -- fecha del presupuesto; los anteriores a v1.6 toman su fecha de creación
+  IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'presupuestos' AND column_name = 'fecha') THEN
+    ALTER TABLE presupuestos ADD COLUMN fecha date;
+    UPDATE presupuestos SET fecha = (created_at AT TIME ZONE 'Europe/Madrid')::date;
+    ALTER TABLE presupuestos ALTER COLUMN fecha SET DEFAULT current_date, ALTER COLUMN fecha SET NOT NULL;
+  END IF;
+END $do$;
+ALTER TABLE presupuestos ADD COLUMN IF NOT EXISTS cabecera text;          -- título del documento: «MEDICIONES Y PRESUPUESTO…»
+ALTER TABLE presupuestos ADD COLUMN IF NOT EXISTS autor text;             -- arquitecto / aparejador / ingeniero de las mediciones
+ALTER TABLE presupuestos ADD COLUMN IF NOT EXISTS gg_pct numeric(5,2) NOT NULL DEFAULT 0 CHECK (gg_pct BETWEEN 0 AND 50);
+ALTER TABLE presupuestos ADD COLUMN IF NOT EXISTS bi_pct numeric(5,2) NOT NULL DEFAULT 0 CHECK (bi_pct BETWEEN 0 AND 50);
+ALTER TABLE presupuestos ADD COLUMN IF NOT EXISTS iva_pct numeric(5,2) NOT NULL DEFAULT 21 CHECK (iva_pct BETWEEN 0 AND 30);
+ALTER TABLE presupuestos ADD COLUMN IF NOT EXISTS validez_dias int NOT NULL DEFAULT 30 CHECK (validez_dias BETWEEN 1 AND 365);
+ALTER TABLE presupuestos ADD COLUMN IF NOT EXISTS condiciones text;
 
 CREATE TABLE IF NOT EXISTS presupuesto_lineas (
   id              bigserial PRIMARY KEY,
@@ -689,22 +719,97 @@ CREATE TABLE IF NOT EXISTS presupuesto_lineas (
   partida_id      bigint REFERENCES partidas(id) ON DELETE SET NULL,
   descripcion     text NOT NULL,
   unidad          text NOT NULL DEFAULT 'ud',
-  cantidad        numeric(12,3) NOT NULL DEFAULT 0 CHECK (cantidad >= 0),
+  cantidad        numeric(16,6) NOT NULL DEFAULT 0,
   precio          numeric(10,2) NOT NULL DEFAULT 0 CHECK (precio >= 0),
   material_pct    numeric(5,2) NOT NULL DEFAULT 0 CHECK (material_pct BETWEEN 0 AND 100),
   jornadas_ud     numeric(8,3) NOT NULL DEFAULT 0 CHECK (jornadas_ud >= 0)
 );
+-- v1.6 · Capítulos y subcapítulos (1 · 1.2 …) con memoria; partidas con código, texto largo y mediciones
+CREATE TABLE IF NOT EXISTS presupuesto_capitulos (
+  id              bigserial PRIMARY KEY,
+  presupuesto_id  bigint NOT NULL REFERENCES presupuestos(id) ON DELETE CASCADE,
+  orden           int NOT NULL DEFAULT 0,
+  numero          text NOT NULL,
+  titulo          text NOT NULL DEFAULT '',
+  memoria         text,
+  faltas          text
+);
+CREATE INDEX IF NOT EXISTS presupuesto_capitulos_pres_idx ON presupuesto_capitulos (presupuesto_id, orden);
+ALTER TABLE presupuesto_lineas DROP CONSTRAINT IF EXISTS presupuesto_lineas_cantidad_check;   -- reducciones: cantidades negativas
+DO $do$ BEGIN   -- mediciones del arquitecto con 6 decimales (175,129763): el importe cuadra con su Excel
+  IF (SELECT numeric_scale FROM information_schema.columns WHERE table_name = 'presupuesto_lineas' AND column_name = 'cantidad') <> 6 THEN
+    ALTER TABLE presupuesto_lineas ALTER COLUMN cantidad TYPE numeric(16,6);
+  END IF;
+END $do$;
+ALTER TABLE presupuesto_lineas ADD COLUMN IF NOT EXISTS capitulo_id bigint REFERENCES presupuesto_capitulos(id) ON DELETE CASCADE;
+ALTER TABLE presupuesto_lineas ADD COLUMN IF NOT EXISTS codigo text;
+ALTER TABLE presupuesto_lineas ADD COLUMN IF NOT EXISTS descripcion_larga text;
+ALTER TABLE presupuesto_lineas ADD COLUMN IF NOT EXISTS mediciones jsonb;     -- [{t, n, l, a, h, p, pct}]
+CREATE INDEX IF NOT EXISTS presupuesto_lineas_pres_idx ON presupuesto_lineas (presupuesto_id, orden);
+
+INSERT INTO r4_config (clave, valor, descripcion) VALUES
+  ('presupuesto_ultimo',      'R4-26083', 'Último número de presupuesto emitido fuera de la plataforma (serie R4-AANNN; AA = año, reinicia cada año)'),
+  ('presupuesto_iva',         '21', 'IVA por defecto de los presupuestos (%)'),
+  ('presupuesto_gg',          '0',  'Gastos generales por defecto (%)'),
+  ('presupuesto_bi',          '0',  'Beneficio industrial por defecto (%)'),
+  ('presupuesto_validez',     '30', 'Validez de la oferta (días)'),
+  ('presupuesto_condiciones', 'Oferta válida durante el plazo indicado desde su fecha.
+Las mediciones son estimadas: se certificará la obra realmente ejecutada a los precios de este presupuesto.
+No incluye trabajos no descritos en las partidas, licencias ni tasas.
+Forma de pago: según certificaciones de obra conformadas por el cliente.', 'Condiciones generales que se imprimen en el presupuesto'),
+  ('empresa_nombre',    'R4 Rehabilitación de Estructuras', 'Razón social en el documento'),
+  ('empresa_cif',       '', 'CIF en el documento'),
+  ('empresa_direccion', 'Carrer Bellavista-C 14, Urb. Bellavista Arenal · 07600 Arenal (Mallorca)', 'Dirección en el documento'),
+  ('empresa_telefonos', '655 915 236 · 971 29 07 86', 'Teléfonos en el documento'),
+  ('empresa_email',     'proyectos@r4estructuras.com', 'Correo en el documento'),
+  ('empresa_web',       'r4estructuras.com', 'Web en el documento')
+ON CONFLICT (clave) DO NOTHING;
+
+-- Siguiente número de la serie R4-AANNN (R4-26084, …; en 2027 empieza en R4-27001)
+CREATE OR REPLACE FUNCTION r4_siguiente_serie() RETURNS text LANGUAGE sql STABLE AS $fn$
+  WITH a AS (SELECT to_char(now() AT TIME ZONE 'Europe/Madrid', 'YY') AS yy)
+  SELECT 'R4-' || a.yy || lpad(n::text, greatest(3, length(n::text)), '0')
+    FROM a, LATERAL (SELECT greatest(
+      coalesce((SELECT max(substring(codigo FROM '^R4-' || a.yy || '([0-9]{3,4})$')::int) FROM presupuestos), 0),
+      coalesce((SELECT substring(valor FROM '^R4-' || a.yy || '([0-9]{3,4})$')::int FROM r4_config WHERE clave = 'presupuesto_ultimo'), 0)) + 1 AS n) s
+$fn$;
 
 -- Totales de un presupuesto: importe con ajuste, material, mano de obra (€) y jornadas
 CREATE OR REPLACE FUNCTION r4_presupuesto_totales(pid bigint) RETURNS jsonb LANGUAGE sql STABLE AS $fn$
+  WITH l AS (
+    SELECT coalesce(sum(round(cantidad * precio, 2)), 0) AS pem, coalesce(sum(cantidad * precio * material_pct / 100), 0) AS mat,
+           coalesce(sum(cantidad * jornadas_ud), 0) AS jor, count(*) FILTER (WHERE precio = 0 AND cantidad <> 0) AS sp, count(*) AS n
+      FROM presupuesto_lineas WHERE presupuesto_id = pid),
+  b AS (SELECT p.ajuste_pct, p.gg_pct, p.bi_pct, p.iva_pct, l.*, round(l.pem * (1 + p.ajuste_pct / 100), 2) AS obra
+          FROM presupuestos p CROSS JOIN l WHERE p.id = pid),
+  c AS (SELECT b.*, round(b.obra * b.gg_pct / 100, 2) AS gg, round(b.obra * b.bi_pct / 100, 2) AS bi FROM b),
+  d AS (SELECT c.*, c.obra + c.gg + c.bi AS base FROM c)
   SELECT jsonb_build_object(
-    'subtotal', round(coalesce(sum(l.cantidad * l.precio), 0), 2),
-    'total',    round(coalesce(sum(l.cantidad * l.precio), 0) * (1 + p.ajuste_pct / 100), 2),
-    'material', round(coalesce(sum(l.cantidad * l.precio * l.material_pct / 100), 0) * (1 + p.ajuste_pct / 100), 2),
-    'jornadas', round(coalesce(sum(l.cantidad * l.jornadas_ud), 0), 1),
-    'sin_precio', count(*) FILTER (WHERE l.precio = 0))
-  FROM presupuestos p LEFT JOIN presupuesto_lineas l ON l.presupuesto_id = p.id
-  WHERE p.id = pid GROUP BY p.ajuste_pct
+    'pem', round(pem, 2), 'subtotal', round(pem, 2), 'ajuste', obra - round(pem, 2), 'gg', gg, 'bi', bi,
+    'base', base, 'total', base, 'iva', round(base * iva_pct / 100, 2), 'total_con_iva', base + round(base * iva_pct / 100, 2),
+    'material', round(mat * (1 + ajuste_pct / 100), 2), 'jornadas', round(jor, 1), 'sin_precio', sp, 'partidas', n)
+  FROM d
+$fn$;
+
+-- Presupuesto completo (capítulos, partidas y mediciones) + datos de empresa para el documento.
+-- interno = false (portal del cliente): sin notas, sin «faltas», sin % de material ni jornadas.
+CREATE OR REPLACE FUNCTION r4_presupuesto_json(pid bigint, interno boolean DEFAULT true) RETURNS jsonb LANGUAGE sql STABLE AS $fn$
+  SELECT (to_jsonb(p) - CASE WHEN interno THEN ARRAY[]::text[] ELSE ARRAY['notas','created_by','origen','oportunidad_id'] END)
+    || jsonb_build_object(
+      'cliente_nombre', c.nombre, 'cliente_empresa', coalesce(g.nombre, c.empresa), 'cliente_email', c.email, 'cliente_telefono', c.telefono,
+      'totales', CASE WHEN interno THEN r4_presupuesto_totales(p.id) ELSE r4_presupuesto_totales(p.id) - 'material' - 'jornadas' END,
+      'capitulos', (SELECT coalesce(jsonb_agg(jsonb_build_object('id', k.id, 'numero', k.numero, 'titulo', k.titulo, 'memoria', k.memoria,
+                        'faltas', CASE WHEN interno THEN k.faltas END,
+                        'lineas', (SELECT coalesce(jsonb_agg(to_jsonb(l) - 'presupuesto_id' - 'capitulo_id'
+                                     - CASE WHEN interno THEN ARRAY[]::text[] ELSE ARRAY['material_pct','jornadas_ud','partida_id'] END ORDER BY l.orden, l.id), '[]'::jsonb)
+                                     FROM presupuesto_lineas l WHERE l.capitulo_id = k.id)) ORDER BY k.orden, k.id), '[]'::jsonb)
+                      FROM presupuesto_capitulos k WHERE k.presupuesto_id = p.id),
+      'sueltas', (SELECT coalesce(jsonb_agg(to_jsonb(l) - 'presupuesto_id'
+                    - CASE WHEN interno THEN ARRAY[]::text[] ELSE ARRAY['material_pct','jornadas_ud','partida_id'] END ORDER BY l.orden, l.id), '[]'::jsonb)
+                    FROM presupuesto_lineas l WHERE l.presupuesto_id = p.id AND l.capitulo_id IS NULL),
+      'empresa', (SELECT coalesce(jsonb_object_agg(replace(clave, 'empresa_', ''), valor), '{}'::jsonb) FROM r4_config WHERE clave LIKE 'empresa\_%'))
+  FROM presupuestos p LEFT JOIN clientes c ON c.id = p.cliente_id LEFT JOIN organizaciones g ON g.id = c.organizacion_id
+  WHERE p.id = pid
 $fn$;
 
 -- Obras con presupuesto vigente, avance, fecha de fin, control semanal y (si procede) costes y margen
@@ -824,15 +929,21 @@ CREATE OR REPLACE FUNCTION r4_gestion_summary(rol text) RETURNS jsonb LANGUAGE s
         SELECT m.id, m.articulo_id, a.nombre AS articulo, a.unidad, m.tipo, m.cantidad, m.obra_id, m.coste_unitario, m.fecha, m.origen, m.nota, m.created_by
           FROM movimientos m JOIN articulos a ON a.id = m.articulo_id ORDER BY m.fecha DESC, m.id DESC LIMIT 150) t) ELSE '[]'::jsonb END,
     'partidas', CASE WHEN r4_puede(rol, 'ver_presupuestos') THEN (
-      SELECT coalesce(jsonb_agg(to_jsonb(x) ORDER BY x.familia, x.codigo), '[]'::jsonb) FROM partidas x) ELSE '[]'::jsonb END,
+      SELECT coalesce(jsonb_agg(to_jsonb(x) ORDER BY x.familia, x.codigo), '[]'::jsonb) FROM partidas x WHERE x.fuente = 'r4') ELSE '[]'::jsonb END,
+    'partidas_fuentes', CASE WHEN r4_puede(rol, 'ver_presupuestos') THEN (
+      SELECT coalesce(jsonb_agg(to_jsonb(t) ORDER BY t.fuente, t.anio DESC NULLS LAST, t.fuente_ref), '[]'::jsonb) FROM (
+        SELECT x.fuente, x.anio, x.fuente_ref, x.cliente_id, c.nombre AS cliente_nombre, count(*) AS partidas,
+               count(*) FILTER (WHERE x.activo) AS activas, count(*) FILTER (WHERE x.precio IS NULL) AS sin_precio, max(x.updated_at) AS actualizado
+          FROM partidas x LEFT JOIN clientes c ON c.id = x.cliente_id
+         GROUP BY x.fuente, x.anio, x.fuente_ref, x.cliente_id, c.nombre) t) ELSE '[]'::jsonb END,
     'presupuestos', CASE WHEN r4_puede(rol, 'ver_presupuestos') THEN (
       SELECT coalesce(jsonb_agg(to_jsonb(t) ORDER BY t.updated_at DESC), '[]'::jsonb) FROM (
         SELECT p.id, p.codigo, p.titulo, p.cliente_id, c.nombre AS cliente_nombre, p.oportunidad_id, p.ubicacion, p.ajuste_pct,
-               p.estado, p.obra_id, p.origen, p.notas, p.created_by, p.created_at, p.updated_at,
+               p.estado, p.obra_id, p.origen, p.autor, p.fecha, p.created_by, p.created_at, p.updated_at,
                r4_presupuesto_totales(p.id) AS totales,
-               (SELECT coalesce(jsonb_agg(to_jsonb(l) - 'presupuesto_id' ORDER BY l.orden, l.id), '[]'::jsonb)
-                  FROM presupuesto_lineas l WHERE l.presupuesto_id = p.id) AS lineas
-          FROM presupuestos p LEFT JOIN clientes c ON c.id = p.cliente_id ORDER BY p.updated_at DESC LIMIT 100) t) ELSE '[]'::jsonb END)
+               (SELECT count(*) FROM presupuesto_capitulos k WHERE k.presupuesto_id = p.id) AS capitulos
+          FROM presupuestos p LEFT JOIN clientes c ON c.id = p.cliente_id ORDER BY p.updated_at DESC LIMIT 200) t) ELSE '[]'::jsonb END,
+    'serie_siguiente', CASE WHEN r4_puede(rol, 'presupuestos') THEN to_jsonb(r4_siguiente_serie()) END)
 $fn$;
 
 -- Portal del cliente: solo SU obra, sus certificaciones y sus presupuestos (sin costes ni márgenes)
@@ -846,7 +957,8 @@ CREATE OR REPLACE FUNCTION r4_portal(cid bigint) RETURNS jsonb LANGUAGE sql STAB
                                              FROM jsonb_array_elements(o->'certificaciones') c WHERE c->>'estado' <> 'borrador'))), '[]'::jsonb)
                 FROM jsonb_array_elements(r4_obras_json(false, cid)) o),
     'presupuestos', (SELECT coalesce(jsonb_agg(jsonb_build_object('id', p.id, 'codigo', p.codigo, 'titulo', p.titulo, 'estado', p.estado,
-                       'total', r4_presupuesto_totales(p.id)->'total', 'fecha', p.updated_at) ORDER BY p.updated_at DESC), '[]'::jsonb)
+                       'total', r4_presupuesto_totales(p.id)->'total', 'total_con_iva', r4_presupuesto_totales(p.id)->'total_con_iva',
+                       'fecha', coalesce(p.fecha, p.updated_at::date)) ORDER BY p.updated_at DESC), '[]'::jsonb)
                        FROM presupuestos p WHERE p.cliente_id = cid AND p.estado IN ('enviado','aceptado')),
     'config', jsonb_build_object('plataforma_url', (SELECT valor FROM r4_config WHERE clave = 'plataforma_url')))
 $fn$;
@@ -867,6 +979,13 @@ DECLARE
   tot    jsonb;
   ver    int;
   lin    int;
+  caps   jsonb;
+  cap    jsonb;
+  ci     bigint;
+  cap_id bigint;
+  n_new  int;
+  n_upd  int;
+  q      text;
   sin_permiso jsonb := jsonb_build_object('ok', false, 'forbidden', true, 'error', 'tu rol no permite esta operación');
 BEGIN
   -- ---------- personal de obra ----------
@@ -1082,14 +1201,19 @@ BEGIN
   -- ---------- presupuestos ----------
   ELSIF v_op = 'partida_set' THEN
     IF NOT r4_puede(v_rol, 'precios') THEN RETURN sin_permiso; END IF;
+    IF v_id IS NULL AND EXISTS (SELECT 1 FROM partidas WHERE fuente = 'r4' AND lower(codigo) = lower(trim(coalesce(p->>'codigo', '')))) THEN
+      RETURN jsonb_build_object('ok', false, 'error', 'ya existe la partida ' || trim(p->>'codigo') || ' en la base R4');
+    END IF;
     IF v_id IS NULL THEN
-      INSERT INTO partidas (codigo, descripcion, unidad, precio, material_pct, jornadas_ud, familia)
-      VALUES (left(trim(p->>'codigo'), 20), left(trim(p->>'descripcion'), 200), coalesce(nullif(left(p->>'unidad', 12), ''), 'ud'),
+      INSERT INTO partidas (codigo, descripcion, descripcion_larga, unidad, precio, material_pct, jornadas_ud, familia, fuente)
+      VALUES (left(trim(p->>'codigo'), 30), left(trim(p->>'descripcion'), 300), nullif(left(p->>'descripcion_larga', 6000), ''),
+              coalesce(nullif(left(p->>'unidad', 12), ''), 'ud'),
               nullif(p->>'precio', '')::numeric, coalesce(nullif(p->>'material_pct', '')::numeric, 40),
-              coalesce(nullif(p->>'jornadas_ud', '')::numeric, 0), nullif(left(p->>'familia', 60), ''))
+              coalesce(nullif(p->>'jornadas_ud', '')::numeric, 0), nullif(left(p->>'familia', 60), ''), 'r4')
       RETURNING id INTO v_id;
     ELSE
-      UPDATE partidas SET descripcion = coalesce(nullif(left(trim(p->>'descripcion'), 200), ''), descripcion),
+      UPDATE partidas SET descripcion = coalesce(nullif(left(trim(p->>'descripcion'), 300), ''), descripcion),
+             descripcion_larga = CASE WHEN p ? 'descripcion_larga' THEN nullif(left(p->>'descripcion_larga', 6000), '') ELSE descripcion_larga END,
              unidad = coalesce(nullif(left(p->>'unidad', 12), ''), unidad),
              precio = CASE WHEN p ? 'precio' THEN nullif(p->>'precio', '')::numeric ELSE precio END,
              material_pct = coalesce(nullif(p->>'material_pct', '')::numeric, material_pct),
@@ -1097,38 +1221,143 @@ BEGIN
              familia = coalesce(nullif(left(p->>'familia', 60), ''), familia),
              activo = coalesce((p->>'activo')::boolean, activo), updated_at = now()
        WHERE id = v_id;
+      IF NOT FOUND THEN RETURN jsonb_build_object('ok', false, 'error', 'partida no encontrada'); END IF;
     END IF;
     RETURN jsonb_build_object('ok', true, 'id', v_id);
 
+  ELSIF v_op = 'partidas_importar' THEN     -- libro de precios (por año), base R4 o partidas de proyecto
+    IF NOT r4_puede(v_rol, CASE WHEN p->>'fuente' = 'proyecto' THEN 'presupuestos' ELSE 'precios' END) THEN RETURN sin_permiso; END IF;
+    IF p->>'fuente' = 'libro' AND nullif(p->>'anio', '') IS NULL THEN RETURN jsonb_build_object('ok', false, 'error', 'indica el año de la edición del libro'); END IF;
+    WITH src AS (
+      SELECT DISTINCT ON (lower(trim(e->>'codigo'))) e FROM jsonb_array_elements(coalesce(p->'partidas', '[]'::jsonb)) e
+       WHERE coalesce(trim(e->>'codigo'), '') <> '' AND coalesce(trim(e->>'descripcion'), '') <> '' ORDER BY lower(trim(e->>'codigo'))),
+    ins AS (
+      INSERT INTO partidas (codigo, descripcion, descripcion_larga, unidad, precio, material_pct, jornadas_ud, familia, fuente, fuente_ref, anio, cliente_id)
+      SELECT left(trim(e->>'codigo'), 30), left(trim(e->>'descripcion'), 300), nullif(left(e->>'descripcion_larga', 6000), ''),
+             coalesce(nullif(left(e->>'unidad', 12), ''), 'ud'), nullif(e->>'precio', '')::numeric,
+             coalesce(nullif(e->>'material_pct', '')::numeric, 40), coalesce(nullif(e->>'jornadas_ud', '')::numeric, 0),
+             nullif(left(e->>'familia', 60), ''), p->>'fuente',
+             CASE WHEN p->>'fuente' = 'r4' THEN NULL ELSE nullif(left(trim(p->>'fuente_ref'), 120), '') END,
+             CASE WHEN p->>'fuente' = 'libro' THEN (p->>'anio')::int END,
+             CASE WHEN p->>'fuente' = 'proyecto' THEN nullif(p->>'cliente_id', '')::bigint END
+        FROM src
+      ON CONFLICT (fuente, coalesce(anio, 0), lower(CASE WHEN fuente = 'proyecto' THEN coalesce(fuente_ref, '') ELSE '' END), lower(codigo)) DO UPDATE SET
+        fuente_ref = coalesce(EXCLUDED.fuente_ref, partidas.fuente_ref),
+        descripcion = EXCLUDED.descripcion, descripcion_larga = coalesce(EXCLUDED.descripcion_larga, partidas.descripcion_larga),
+        unidad = EXCLUDED.unidad, precio = coalesce(EXCLUDED.precio, partidas.precio), familia = coalesce(EXCLUDED.familia, partidas.familia),
+        cliente_id = coalesce(EXCLUDED.cliente_id, partidas.cliente_id), activo = true, updated_at = now()
+      RETURNING (xmax = 0) AS nuevo)
+    SELECT count(*) FILTER (WHERE nuevo), count(*) FILTER (WHERE NOT nuevo) INTO n_new, n_upd FROM ins;
+    IF p->>'fuente' = 'libro' AND coalesce(p->>'desactivar_anteriores', '') = 'true' THEN
+      UPDATE partidas SET activo = false, updated_at = now() WHERE fuente = 'libro' AND anio < (p->>'anio')::int AND activo;
+    END IF;
+    INSERT INTO eventos (agente, texto) VALUES ('DIRECCION', 'Base de partidas · ' || CASE p->>'fuente' WHEN 'libro' THEN 'libro de la construcción ' || (p->>'anio')
+      WHEN 'proyecto' THEN 'proyecto ' || coalesce(p->>'fuente_ref', '') ELSE 'R4' END || ': ' || n_new || ' nuevas y ' || n_upd || ' actualizadas.');
+    RETURN jsonb_build_object('ok', true, 'nuevas', n_new, 'actualizadas', n_upd);
+
+  ELSIF v_op = 'partidas_buscar' THEN       -- buscador de la base (código o texto, sin tildes)
+    IF NOT r4_puede(v_rol, 'ver_presupuestos') THEN RETURN sin_permiso; END IF;
+    q := regexp_replace(trim(translate(lower(left(coalesce(p->>'q', ''), 120)), 'áéíóúàèìòùäëïöüâêîôûñç', 'aeiouaeiouaeiouaeiounc')), '[[:space:]]+', ' ', 'g');
+    q := replace(replace(replace(q, '\', '\\'), '%', '\%'), '_', '\_');
+    RETURN jsonb_build_object('ok', true, 'partidas', (SELECT coalesce(jsonb_agg(to_jsonb(t)), '[]'::jsonb) FROM (
+      SELECT pt.id, pt.codigo, pt.descripcion, left(pt.descripcion_larga, 3000) AS descripcion_larga, pt.unidad, pt.precio, pt.material_pct, pt.jornadas_ud,
+             pt.familia, pt.fuente, pt.fuente_ref, pt.anio, pt.cliente_id, pt.activo
+        FROM partidas pt
+       WHERE (coalesce(p->>'fuente', '') = '' OR pt.fuente = p->>'fuente')
+         AND (nullif(p->>'anio', '') IS NULL OR pt.anio = (p->>'anio')::int)
+         AND (nullif(p->>'cliente_id', '') IS NULL OR pt.cliente_id = (p->>'cliente_id')::bigint)
+         AND (nullif(p->>'fuente_ref', '') IS NULL OR lower(pt.fuente_ref) = lower(p->>'fuente_ref'))
+         AND (pt.activo OR coalesce(p->>'inactivas', '') = 'true')
+         AND NOT EXISTS (SELECT 1 FROM unnest(string_to_array(q, ' ')) w WHERE w <> '' AND translate(lower(pt.codigo || ' ' || pt.descripcion || ' '
+               || coalesce(pt.familia, '') || ' ' || coalesce(pt.descripcion_larga, '')), 'áéíóúàèìòùäëïöüâêîôûñç', 'aeiouaeiouaeiouaeiounc') NOT LIKE '%' || w || '%')
+       ORDER BY (lower(pt.codigo) = q) DESC, pt.fuente, pt.anio DESC NULLS LAST, pt.codigo
+       LIMIT 80) t));
+
+  ELSIF v_op = 'presupuesto_get' THEN
+    IF NOT r4_puede(v_rol, 'ver_presupuestos') THEN RETURN sin_permiso; END IF;
+    x := r4_presupuesto_json(v_id, true);
+    IF x IS NULL THEN RETURN jsonb_build_object('ok', false, 'error', 'presupuesto no encontrado'); END IF;
+    RETURN jsonb_build_object('ok', true, 'presupuesto', x);
+
   ELSIF v_op = 'presupuesto_set' THEN
     IF NOT r4_puede(v_rol, 'presupuestos') THEN RETURN sin_permiso; END IF;
+    IF v_id IS NULL AND EXISTS (SELECT 1 FROM presupuestos WHERE lower(codigo) = lower(trim(coalesce(p->>'codigo', '')))) THEN
+      RETURN jsonb_build_object('ok', false, 'error', 'ya existe un presupuesto con el nº ' || trim(p->>'codigo'));
+    END IF;
     IF v_id IS NULL THEN
-      INSERT INTO presupuestos (codigo, titulo, cliente_id, oportunidad_id, ubicacion, ajuste_pct, notas, origen, created_by)
-      VALUES (left(trim(p->>'codigo'), 40), left(trim(p->>'titulo'), 200), nullif(p->>'cliente_id', '')::bigint,
+      INSERT INTO presupuestos (codigo, titulo, cliente_id, oportunidad_id, ubicacion, ajuste_pct, notas, origen, created_by,
+                                fecha, cabecera, autor, gg_pct, bi_pct, iva_pct, validez_dias, condiciones)
+      VALUES (coalesce(nullif(left(trim(p->>'codigo'), 40), ''), r4_siguiente_serie()), left(trim(p->>'titulo'), 200), nullif(p->>'cliente_id', '')::bigint,
               nullif(p->>'oportunidad_id', '')::bigint, nullif(left(p->>'ubicacion', 200), ''),
               coalesce(nullif(p->>'ajuste_pct', '')::numeric, 0), nullif(left(p->>'notas', 2000), ''),
-              coalesce(nullif(p->>'origen', ''), 'plataforma'), v_quien)
+              coalesce(nullif(p->>'origen', ''), 'plataforma'), v_quien,
+              coalesce(nullif(p->>'fecha', '')::date, (now() AT TIME ZONE 'Europe/Madrid')::date),
+              nullif(left(p->>'cabecera', 200), ''), nullif(left(p->>'autor', 200), ''),
+              coalesce(nullif(p->>'gg_pct', '')::numeric, r4_cfg_num('presupuesto_gg'), 0),
+              coalesce(nullif(p->>'bi_pct', '')::numeric, r4_cfg_num('presupuesto_bi'), 0),
+              coalesce(nullif(p->>'iva_pct', '')::numeric, r4_cfg_num('presupuesto_iva'), 21),
+              coalesce(nullif(p->>'validez_dias', '')::int, r4_cfg_num('presupuesto_validez')::int, 30),
+              coalesce(nullif(left(p->>'condiciones', 4000), ''), (SELECT valor FROM r4_config WHERE clave = 'presupuesto_condiciones')))
       RETURNING * INTO pr;
     ELSE
       UPDATE presupuestos SET titulo = coalesce(nullif(left(trim(p->>'titulo'), 200), ''), titulo),
              cliente_id = CASE WHEN p ? 'cliente_id' THEN nullif(p->>'cliente_id', '')::bigint ELSE cliente_id END,
              ubicacion = CASE WHEN p ? 'ubicacion' THEN nullif(left(p->>'ubicacion', 200), '') ELSE ubicacion END,
              ajuste_pct = coalesce(nullif(p->>'ajuste_pct', '')::numeric, ajuste_pct),
-             notas = CASE WHEN p ? 'notas' THEN nullif(left(p->>'notas', 2000), '') ELSE notas END, updated_at = now()
+             notas = CASE WHEN p ? 'notas' THEN nullif(left(p->>'notas', 2000), '') ELSE notas END,
+             fecha = coalesce(nullif(p->>'fecha', '')::date, fecha),
+             cabecera = CASE WHEN p ? 'cabecera' THEN nullif(left(p->>'cabecera', 200), '') ELSE cabecera END,
+             autor = CASE WHEN p ? 'autor' THEN nullif(left(p->>'autor', 200), '') ELSE autor END,
+             gg_pct = coalesce(nullif(p->>'gg_pct', '')::numeric, gg_pct), bi_pct = coalesce(nullif(p->>'bi_pct', '')::numeric, bi_pct),
+             iva_pct = coalesce(nullif(p->>'iva_pct', '')::numeric, iva_pct), validez_dias = coalesce(nullif(p->>'validez_dias', '')::int, validez_dias),
+             condiciones = CASE WHEN p ? 'condiciones' THEN nullif(left(p->>'condiciones', 4000), '') ELSE condiciones END,
+             updated_at = now()
        WHERE id = v_id AND estado IN ('borrador','enviado') RETURNING * INTO pr;
       IF NOT FOUND THEN RETURN jsonb_build_object('ok', false, 'error', 'solo se editan presupuestos en borrador o enviados'); END IF;
     END IF;
-    IF jsonb_typeof(p->'lineas') = 'array' THEN
+    -- Capítulos → partidas → mediciones. Compatibilidad: «lineas» sueltas (ATLAS) van a un capítulo 1.
+    caps := CASE WHEN jsonb_typeof(p->'capitulos') = 'array' THEN p->'capitulos'
+                 WHEN jsonb_typeof(p->'lineas') = 'array' THEN jsonb_build_array(jsonb_build_object('numero', '1', 'titulo', '', 'lineas', p->'lineas')) END;
+    IF caps IS NOT NULL THEN
+      DELETE FROM presupuesto_capitulos WHERE presupuesto_id = pr.id;
       DELETE FROM presupuesto_lineas WHERE presupuesto_id = pr.id;
-      INSERT INTO presupuesto_lineas (presupuesto_id, orden, partida_id, descripcion, unidad, cantidad, precio, material_pct, jornadas_ud)
-      SELECT pr.id, (ord - 1)::int, nullif(l->>'partida_id', '')::bigint, left(trim(coalesce(l->>'descripcion', '')), 300),
-             coalesce(nullif(left(l->>'unidad', 12), ''), 'ud'), coalesce(nullif(l->>'cantidad', '')::numeric, 0),
-             coalesce(nullif(l->>'precio', '')::numeric, 0), coalesce(nullif(l->>'material_pct', '')::numeric, 0),
-             coalesce(nullif(l->>'jornadas_ud', '')::numeric, 0)
-        FROM jsonb_array_elements(p->'lineas') WITH ORDINALITY AS t(l, ord)
-       WHERE coalesce(trim(l->>'descripcion'), '') <> '';
+      FOR cap, ci IN SELECT t.c, t.ord FROM jsonb_array_elements(caps) WITH ORDINALITY AS t(c, ord) LOOP
+        INSERT INTO presupuesto_capitulos (presupuesto_id, orden, numero, titulo, memoria, faltas)
+        VALUES (pr.id, ci::int, coalesce(nullif(left(trim(cap->>'numero'), 20), ''), ci::text), left(trim(coalesce(cap->>'titulo', '')), 200),
+                nullif(left(cap->>'memoria', 8000), ''), nullif(left(cap->>'faltas', 2000), ''))
+        RETURNING id INTO cap_id;
+        INSERT INTO presupuesto_lineas (presupuesto_id, capitulo_id, orden, partida_id, codigo, descripcion, descripcion_larga, unidad,
+                                        cantidad, precio, material_pct, jornadas_ud, mediciones)
+        SELECT pr.id, cap_id, (ci * 1000 + ord)::int, nullif(l->>'partida_id', '')::bigint, nullif(left(trim(l->>'codigo'), 30), ''),
+               left(trim(coalesce(l->>'descripcion', '')), 300), nullif(left(l->>'descripcion_larga', 6000), ''),
+               coalesce(nullif(left(l->>'unidad', 12), ''), 'ud'), coalesce(nullif(l->>'cantidad', '')::numeric, 0),
+               coalesce(nullif(l->>'precio', '')::numeric, 0), coalesce(nullif(l->>'material_pct', '')::numeric, 0),
+               coalesce(nullif(l->>'jornadas_ud', '')::numeric, 0),
+               CASE WHEN jsonb_typeof(l->'mediciones') = 'array' AND jsonb_array_length(l->'mediciones') > 0 THEN l->'mediciones' END
+          FROM jsonb_array_elements(coalesce(cap->'lineas', '[]'::jsonb)) WITH ORDINALITY AS t(l, ord)
+         WHERE coalesce(trim(l->>'descripcion'), '') <> '';
+      END LOOP;
+      -- Partidas del arquitecto/aparejador/ingeniero → base «proyecto» de ese cliente (referencia: el código del presupuesto)
+      IF coalesce(p->>'registrar_partidas', '') = 'true' THEN
+        INSERT INTO partidas (codigo, descripcion, descripcion_larga, unidad, precio, material_pct, jornadas_ud, familia, fuente, fuente_ref, cliente_id)
+        SELECT DISTINCT ON (lower(l.codigo)) l.codigo, l.descripcion, l.descripcion_larga, l.unidad, nullif(l.precio, 0), l.material_pct, l.jornadas_ud,
+               nullif(left(k.titulo, 60), ''), 'proyecto', pr.codigo, pr.cliente_id
+          FROM presupuesto_lineas l JOIN presupuesto_capitulos k ON k.id = l.capitulo_id
+         WHERE l.presupuesto_id = pr.id AND l.partida_id IS NULL AND coalesce(l.codigo, '') <> ''
+         ORDER BY lower(l.codigo), l.orden
+        ON CONFLICT (fuente, coalesce(anio, 0), lower(CASE WHEN fuente = 'proyecto' THEN coalesce(fuente_ref, '') ELSE '' END), lower(codigo)) DO UPDATE SET
+          descripcion = EXCLUDED.descripcion, descripcion_larga = EXCLUDED.descripcion_larga, unidad = EXCLUDED.unidad,
+          precio = coalesce(EXCLUDED.precio, partidas.precio), cliente_id = EXCLUDED.cliente_id, activo = true, updated_at = now();
+        UPDATE presupuesto_lineas l SET partida_id = pt.id FROM partidas pt
+         WHERE l.presupuesto_id = pr.id AND l.partida_id IS NULL AND pt.fuente = 'proyecto' AND pt.anio IS NULL
+           AND lower(coalesce(pt.fuente_ref, '')) = lower(pr.codigo) AND lower(pt.codigo) = lower(l.codigo);
+      END IF;
     END IF;
-    RETURN jsonb_build_object('ok', true, 'id', pr.id, 'totales', r4_presupuesto_totales(pr.id));
+    IF v_id IS NULL THEN
+      INSERT INTO eventos (agente, texto, ref) VALUES ('DIRECCION', 'Presupuesto ' || pr.codigo || ' creado' ||
+        CASE WHEN pr.origen = 'xls' THEN ' desde mediciones (Excel)' WHEN pr.origen = 'bc3' THEN ' desde mediciones (BC3)' ELSE '' END || ': ' || pr.titulo || '.', 'presupuesto:' || pr.id);
+    END IF;
+    RETURN jsonb_build_object('ok', true, 'id', pr.id, 'codigo', pr.codigo, 'totales', r4_presupuesto_totales(pr.id));
 
   ELSIF v_op = 'presupuesto_estado' THEN
     SELECT * INTO pr FROM presupuestos WHERE id = v_id;
@@ -1180,7 +1409,9 @@ DECLARE
   m      mensajes%ROWTYPE;
   res    jsonb;
   permitidas text[] := ARRAY['evolution_url','evolution_instancia','wa_destino_direccion','wa_campos','eco_activo','gmail_cuenta','plataforma_url',
-                             'objetivo_beneficio','umbral_ci','coste_jornada_oficial','coste_jornada_peon','dias_nomina','correo_materiales','ventas_anuales_ref'];
+                             'objetivo_beneficio','umbral_ci','coste_jornada_oficial','coste_jornada_peon','dias_nomina','correo_materiales','ventas_anuales_ref',
+                             'presupuesto_ultimo','presupuesto_iva','presupuesto_gg','presupuesto_bi','presupuesto_validez','presupuesto_condiciones',
+                             'empresa_nombre','empresa_cif','empresa_direccion','empresa_telefonos','empresa_email','empresa_web'];
   v_actor text := lower(coalesce(p->'actor'->>'email', ''));
   v_via   text := coalesce(p->'actor'->>'via', '');
   v_rol   text;
@@ -1225,6 +1456,11 @@ BEGIN
         || ' da su conformidad a la certificación ' || ce.tipo || ' nº ' || ce.numero || ' de la obra '
         || (SELECT codigo FROM obras WHERE id = ce.obra_id) || ': lista para facturar.', 'obra:' || ce.obra_id);
       RETURN jsonb_build_object('ok', true, 'id', v_id, 'estado', 'conforme');
+    ELSIF v_op = 'presupuesto_get' THEN
+      IF NOT EXISTS (SELECT 1 FROM presupuestos WHERE id = v_id AND cliente_id = u.cliente_id AND estado IN ('enviado','aceptado')) THEN
+        RETURN jsonb_build_object('ok', false, 'error', 'presupuesto no disponible');
+      END IF;
+      RETURN jsonb_build_object('ok', true, 'presupuesto', r4_presupuesto_json(v_id, false));
     END IF;
     RETURN jsonb_build_object('ok', false, 'forbidden', true, 'error', 'operación no disponible en el portal de cliente');
   END IF;
@@ -1306,7 +1542,7 @@ BEGIN
   ELSIF v_op = 'set_config' THEN
     FOR k, v IN SELECT * FROM jsonb_each_text(coalesce(p->'config', '{}'::jsonb)) LOOP
       IF k = ANY (permitidas) THEN
-        INSERT INTO r4_config (clave, valor) VALUES (k, left(trim(coalesce(v,'')), 500))
+        INSERT INTO r4_config (clave, valor) VALUES (k, left(trim(coalesce(v,'')), CASE WHEN k = 'presupuesto_condiciones' THEN 4000 ELSE 500 END))
         ON CONFLICT (clave) DO UPDATE SET valor = EXCLUDED.valor, updated_at = now();
       END IF;
     END LOOP;
@@ -1374,4 +1610,4 @@ $fn$;
 INSERT INTO eventos (agente, texto) VALUES ('SISTEMA', 'Esquema R4 v1 instalado o actualizado.');
 
 SELECT jsonb_build_object('ok', true, 'tablas', (SELECT count(*) FROM information_schema.tables
-        WHERE table_schema = 'public' AND table_name IN ('r4_config','clientes','organizaciones','inmuebles','oportunidades','mensajes','eventos','usuarios','operarios','obras','obra_presupuestos','partes','costes','articulos','movimientos','certificaciones','partidas','presupuestos','presupuesto_lineas'))) AS r;
+        WHERE table_schema = 'public' AND table_name IN ('r4_config','clientes','organizaciones','inmuebles','oportunidades','mensajes','eventos','usuarios','operarios','obras','obra_presupuestos','partes','costes','articulos','movimientos','certificaciones','partidas','presupuestos','presupuesto_lineas','presupuesto_capitulos'))) AS r;

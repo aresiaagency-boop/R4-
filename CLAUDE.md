@@ -48,6 +48,16 @@ Portal «Entrar con Google» ─► /api/auth/google (state anti-CSRF) ─► Go
 - `/api/doc` → n8n «R4 · Documentos IA» (`gUA6g2oMcFreH02c`, webhook `r4-doc`): PDF o foto → OpenAI con JSON estricto (`n8n/doc-prompt.mjs`) → revisión humana → `coste_add`. Comprueba el rol vigente con `doc_permiso` (60 lecturas/hora, queda en eventos).
 - Validación de entrada: `lib/gestion.js` (SPEC por operación, números en formato español, fechas reales, enteros). Errores de datos en SQL → `{ok:false, error:'datos no válidos…'}`.
 
+## Presupuestos R4 v1.6 (Excel de mediciones R4-26083 → `docs/PRESUPUESTOS_R4.md`)
+
+- Serie `R4-AANNN` (`r4_siguiente_serie()`: año en curso + correlativo; sigue desde `presupuesto_ultimo`). Al aceptar, la obra hereda el número.
+- `presupuesto_capitulos` (1 · 1.2, memoria, faltas) → `presupuesto_lineas` (código, texto largo, cantidad numeric(16,6) con negativos, `mediciones` jsonb `{t,n,l,a,h,p,pct}`).
+- `partidas.fuente`: `r4` (50–60 propias) · `libro` (una edición por año, `anio`, se archivan las anteriores) · `proyecto` (del arquitecto, `fuente_ref` = nº de presupuesto, `cliente_id`).
+- Ops: `presupuesto_get` (también cliente: solo enviados/aceptados, sin datos internos), `presupuesto_set` (capítulos; `lineas` sueltas = compatibilidad ATLAS), `partidas_buscar`, `partidas_importar`, `partida_set`.
+- Totales: PEM → ajuste → GG → BI → base («total», pasa a la obra) → IVA → total con IVA. Mismo cálculo en SQL y en `gestion.js` (`totalesPres`).
+- Front: `public/xls.js` (lectores .xls/.xlsx/.bc3/pegado + intérpretes, también en Node) y `public/presupuestos.js` (lista, editor, base, importar, ajustes, documento R4 imprimible con `assets/r4-logo-ink.svg`).
+- Summary ligero: presupuestos sin líneas; partidas solo de la base R4 + `partidas_fuentes` (recuento por fuente/año/proyecto).
+
 ## Stack
 
 | Capa | Tecnología | Dónde |
@@ -78,6 +88,8 @@ npm run build:n8n             # regenera n8n/R4_*.json desde db/schema.sql y n8n
 npm run eval                  # OPENAI_API_KEY=… evalúa ECO con eval/eco-extraccion.jsonl (umbral 90 %)
 npm run dev                   # servidor local tipo Vercel (R4_API_KEY, N8N_API_URL y GOOGLE_* o R4_PANEL_PASSWORD; MOCK_GOOGLE=1 simula Google)
 PGDATABASE=r4test npm run eval:acceso   # matriz de permisos por rol y operación (eval/acceso-roles.jsonl, 100 casos)
+npm run eval:presupuestos     # importación de mediciones/libro (.xls, .xlsx, .bc3, pegado) · eval/presupuestos-importacion.jsonl · 100 %
+python3 scripts/fixtures-presupuestos.py   # regenera los Excel/BC3 FICTICIOS de tests/fixtures (xlwt + openpyxl)
 psql -d r4demo -f db/seed_gestion_demo.sql   # datos de gestión de ejemplo SOLO en local
 node scripts/mock-n8n.mjs     # doble local de «R4 · API» contra Postgres local (PGDATABASE)
 npm run verify                # VERIFIER: Playwright, capturas en screenshots/ + verify-report.json
@@ -103,6 +115,7 @@ psql -d r4test -f db/schema.sql && psql -d r4test -f db/test_flow.sql   # prueba
 - Nunca aceptar el actor (email/rol) desde el cuerpo de la petición: solo desde la cookie firmada.
 - No tocar el flujo original `ATLASR4` (id `Pu9Whh6Pm28EdzbB`) sin exportar antes una copia.
 - `db/seed_demo.sql`, `db/seed_gestion_demo.sql` y `db/test_flow.sql` NUNCA contra la BD de producción.
+- Excel / BC3 / PDF reales de clientes (mediciones, presupuestos) NUNCA en el repo (es público): solo `tests/fixtures/` ficticios.
 
 ## Reglas de revisión (antes de dar algo por hecho)
 
@@ -132,6 +145,8 @@ Ejecuciones paralelas: un `git worktree` por agente (`git worktree add ../r4-<ta
 - ⚠️ Al editar SQL desde JS, usar `str.replace(a, () => b)`: con `replace(a, b)` los `$'` del SQL se expanden y corrompen la query.
 - `deploy-check` · comprobación de un despliegue de Vercel + n8n.
 - `eco-eval` · añadir un caso real y re-evaluar ECO.
+- `presupuestos-r4` · importar/diagnosticar presupuestos (Excel/BC3 de arquitecto, serie, base de partidas, documento R4).
+- `gestion-obras` · avance, fechas, costes, márgenes y portal del cliente.
 
 ## Routines (automatizaciones previstas)
 

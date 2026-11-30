@@ -66,7 +66,11 @@ const vacio = (t) => `<p class="muted" style="margin:0">${t}</p>`;
 const DEMO = R.DEMO;
 (() => {
   const hoy = hoyISO(), lunes = (() => { const d = new Date(hoy + 'T12:00:00'); d.setDate(d.getDate() - ((d.getDay() + 6) % 7)); return iso(d); })();
-  DEMO.config = Object.assign({ ventas_anuales_ref: '1150000', objetivo_beneficio: '20', umbral_ci: '15', coste_jornada_oficial: '150', coste_jornada_peon: '120', dias_nomina: '21', correo_materiales: '' }, DEMO.config);
+  DEMO.config = Object.assign({ ventas_anuales_ref: '1150000', objetivo_beneficio: '20', umbral_ci: '15', coste_jornada_oficial: '150', coste_jornada_peon: '120', dias_nomina: '21', correo_materiales: '',
+    presupuesto_ultimo: 'R4-26083', presupuesto_iva: '21', presupuesto_gg: '0', presupuesto_bi: '0', presupuesto_validez: '30',
+    presupuesto_condiciones: 'Oferta válida durante el plazo indicado desde su fecha.\nLas mediciones son estimadas: se certificará la obra realmente ejecutada a los precios de este presupuesto.\nNo incluye trabajos no descritos en las partidas, licencias ni tasas.\nForma de pago: según certificaciones de obra conformadas por el cliente.',
+    empresa_nombre: 'R4 Rehabilitación de Estructuras', empresa_cif: '', empresa_direccion: 'Carrer Bellavista-C 14, Urb. Bellavista Arenal · 07600 Arenal (Mallorca)',
+    empresa_telefonos: '655 915 236 · 971 29 07 86', empresa_email: 'proyectos@r4estructuras.com', empresa_web: 'r4estructuras.com' }, DEMO.config);
   DEMO.operarios = [
     { id: 1, nombre: 'Andrés Ruiz', categoria: 'oficial', coste_mensual: 3150, telefono: '', activo: true },
     { id: 2, nombre: 'Miguel Ferrer', categoria: 'oficial', coste_mensual: 3050, telefono: '', activo: true },
@@ -115,33 +119,80 @@ const DEMO = R.DEMO;
     { id: 1, articulo_id: 1, articulo: 'Saco de mortero de reparación', unidad: 'saco', tipo: 'salida', cantidad: 3, obra_id: 1, coste_unitario: 8.5, fecha: addDias(hoy, -1), origen: 'atlas', nota: 'Pedido por WhatsApp a ATLAS', created_by: 'encargado' },
     { id: 2, articulo_id: 3, articulo: 'Resina epoxi', unidad: 'kg', tipo: 'entrada', cantidad: 10, obra_id: null, coste_unitario: 14, fecha: addDias(hoy, -6), origen: 'manual', nota: '', created_by: 'secretaría' }
   ];
+  // Base de partidas v1.6 · fuente r4 (propias de R4), libro (por año) y proyecto (por cliente). Todo ficticio.
+  const P = (id, codigo, descripcion, unidad, precio, material_pct, jornadas_ud, familia, x) => Object.assign({ id, codigo, descripcion, unidad, precio, material_pct, jornadas_ud, familia, activo: true, fuente: 'r4', ejemplo: true }, x || {});
   DEMO.partidas = [
-    { id: 1, codigo: 'MV-01', descripcion: 'Mecanoviga · refuerzo de vigueta (por metro de vigueta)', unidad: 'ml', precio: 95, material_pct: 55, jornadas_ud: 0.35, familia: 'Mecanoviga', activo: true, ejemplo: true },
-    { id: 2, codigo: 'AP-01', descripcion: 'Apuntalamiento provisional de forjado', unidad: 'm²', precio: 12, material_pct: 25, jornadas_ud: 0.06, familia: 'Auxiliares', activo: true, ejemplo: true },
-    { id: 3, codigo: 'VC-01', descripcion: 'Reparación de viga castellana', unidad: 'ml', precio: 140, material_pct: 35, jornadas_ud: 0.6, familia: 'Hormigón armado', activo: true, ejemplo: true },
-    { id: 4, codigo: 'HA-01', descripcion: 'Reparación de hormigón armado (saneado, pasivado y mortero)', unidad: 'm²', precio: 85, material_pct: 30, jornadas_ud: 0.4, familia: 'Hormigón armado', activo: true, ejemplo: true },
-    { id: 5, codigo: 'PI-01', descripcion: 'Encamisado de pilar', unidad: 'ud', precio: 1450, material_pct: 40, jornadas_ud: 3, familia: 'Refuerzo estructural', activo: true, ejemplo: true },
-    { id: 6, codigo: 'AC-01', descripcion: 'Tratamiento anticarbonatación y protección de fachada', unidad: 'm²', precio: 28, material_pct: 35, jornadas_ud: 0.12, familia: 'Protección', activo: true, ejemplo: true },
-    { id: 7, codigo: 'HU-01', descripcion: 'Inyección contra humedad por capilaridad', unidad: 'ml', precio: 65, material_pct: 45, jornadas_ud: 0.25, familia: 'Trabajos auxiliares', activo: true, ejemplo: true }
+    P(1, 'MV-01', 'Mecanoviga · refuerzo de vigueta (por metro de vigueta)', 'ml', 95, 55, 0.35, 'Mecanoviga', { descripcion_larga: 'Refuerzo de vigueta existente con sistema Mecanoviga anclado a la vigueta, incluso apuntalamiento previo y retirada.' }),
+    P(2, 'AP-01', 'Apuntalamiento provisional de forjado', 'm²', 12, 25, 0.06, 'Auxiliares'),
+    P(3, 'VC-01', 'Reparación de viga castellana', 'ml', 140, 35, 0.6, 'Hormigón armado'),
+    P(4, 'HA-01', 'Reparación de hormigón armado (saneado, pasivado y mortero)', 'm²', 85, 30, 0.4, 'Hormigón armado', { descripcion_larga: 'Saneado del hormigón deteriorado hasta llegar a armadura sana, limpieza y pasivado de armaduras y reconstrucción con mortero de reparación estructural R4.' }),
+    P(5, 'PI-01', 'Encamisado de pilar', 'ud', 1450, 40, 3, 'Refuerzo estructural'),
+    P(6, 'AC-01', 'Tratamiento anticarbonatación y protección de fachada', 'm²', 28, 35, 0.12, 'Protección'),
+    P(7, 'HU-01', 'Inyección contra humedad por capilaridad', 'ml', 65, 45, 0.25, 'Trabajos auxiliares'),
+    P(8, 'VG-01', 'Reparación de vigueta sin refuerzo', 'ml', 78, 30, 0.3, 'Hormigón armado'),
+    P(9, 'VP-01', 'Reparación de viga plana', 'ml', 120, 30, 0.45, 'Hormigón armado'),
+    P(10, 'RF-01', 'Refuerzo de vigueta con perfil metálico', 'ml', 105, 50, 0.4, 'Refuerzo estructural'),
+    P(11, 'AN-01', 'Andamio tubular homologado (alquiler mensual)', 'm²', 7.5, 80, 0.02, 'Auxiliares'),
+    P(12, 'RS-01', 'Gestión de residuos de obra', 'ud', null, 70, 0.5, 'Auxiliares')
   ];
+  DEMO.partidas_otras = [
+    P(101, 'EHR010', 'Reparación superficial de hormigón armado con mortero R4', 'm²', 64.35, 35, 0.35, 'Estructuras', { fuente: 'libro', anio: 2026, fuente_ref: 'Libro de precios de la construcción 2026', descripcion_larga: 'Reparación superficial de elemento de hormigón armado: saneado, pasivado de armaduras y mortero R4. Libro de ejemplo.' }),
+    P(102, 'EAV020', 'Refuerzo de vigueta con perfil metálico', 'm', 98.1, 50, 0.4, 'Estructuras', { fuente: 'libro', anio: 2026, fuente_ref: 'Libro de precios de la construcción 2026' }),
+    P(103, 'EAS030', 'Encamisado metálico de pilar con angulares y presillas', 'ud', 1380, 45, 2.8, 'Estructuras', { fuente: 'libro', anio: 2026, fuente_ref: 'Libro de precios de la construcción 2026' }),
+    P(104, 'AND010', 'Andamio tubular homologado (mes)', 'm²', 7.2, 80, 0.02, 'Medios auxiliares', { fuente: 'libro', anio: 2026, fuente_ref: 'Libro de precios de la construcción 2026' }),
+    P(105, 'GRA010', 'Transporte de residuos a vertedero autorizado', 'm³', 18.4, 60, 0.05, 'Gestión de residuos', { fuente: 'libro', anio: 2026, fuente_ref: 'Libro de precios de la construcción 2026' }),
+    P(106, 'RPP020', 'Pintura plástica en techos', 'm²', 9.8, 40, 0.06, 'Revestimientos', { fuente: 'libro', anio: 2026, fuente_ref: 'Libro de precios de la construcción 2026' }),
+    P(201, '1.1.1', 'REPARACIÓN DE VIGUETAS', 'Ml', 85, 30, 0.3, 'ACTUACIÓN EN VIGUETAS', { fuente: 'proyecto', fuente_ref: 'R4-26084', cliente_id: 5, ejemplo: false, descripcion_larga: 'Saneado del hormigón, pasivado de armaduras y reconstrucción con mortero R4. Incluye protección final con pintura anticarbonatación.' }),
+    P(202, '1.1.2', 'REFUERZO DE VIGUETAS CON MECANOVIGA', 'Ml', 120, 55, 0.35, 'ACTUACIÓN EN VIGUETAS', { fuente: 'proyecto', fuente_ref: 'R4-26084', cliente_id: 5, ejemplo: false }),
+    P(203, '1.1.3', 'PINTURA DE TECHO', 'M²', 9.5, 40, 0.06, 'ACTUACIÓN EN VIGUETAS', { fuente: 'proyecto', fuente_ref: 'R4-26084', cliente_id: 5, ejemplo: false })
+  ];
+  const L = (codigo, descripcion, unidad, cantidad, precio, x) => Object.assign({ codigo, descripcion, unidad, cantidad, precio, material_pct: 35, jornadas_ud: 0.3, descripcion_larga: '', mediciones: [] }, x || {});
   DEMO.presupuestos = [
-    { id: 1, codigo: '39', titulo: 'Mecanovigas y viga castellana · CP Son Ferriol', cliente_id: 3, ubicacion: 'C/ Son Ferriol 8, Palma', ajuste_pct: 20, estado: 'borrador', obra_id: null, origen: 'atlas', notas: 'Acceso complicado: +20 %. Dictado por WhatsApp a ATLAS.', created_at: addDias(hoy, -1), updated_at: addDias(hoy, -1),
-      lineas: [{ partida_id: 1, descripcion: 'Mecanoviga · refuerzo de vigueta', unidad: 'ml', cantidad: 9.6, precio: 95, material_pct: 55, jornadas_ud: 0.35, cantidad_txt: '3x3,20' },
-               { partida_id: 3, descripcion: 'Reparación de viga castellana', unidad: 'ml', cantidad: 8, precio: 140, material_pct: 35, jornadas_ud: 0.6 },
-               { partida_id: 2, descripcion: 'Apuntalamiento provisional de forjado', unidad: 'm²', cantidad: 60, precio: 12, material_pct: 25, jornadas_ud: 0.06 }] },
-    { id: 2, codigo: '38', titulo: 'Refuerzo de pilar para reforma de local', cliente_id: 4, ubicacion: 'Palma', ajuste_pct: 0, estado: 'aceptado', obra_id: 3, origen: 'plataforma', notas: '', created_at: addDias(hoy, -9), updated_at: addDias(hoy, -4),
-      lineas: [{ partida_id: 5, descripcion: 'Encamisado de pilar', unidad: 'ud', cantidad: 4, precio: 1450, material_pct: 40, jornadas_ud: 3 }, { partida_id: 4, descripcion: 'Reparación de hormigón armado', unidad: 'm²', cantidad: 187, precio: 85, material_pct: 30, jornadas_ud: 0 }] }
+    { id: 3, codigo: 'R4-26085', titulo: 'Mecanovigas y viga castellana', cliente_id: 4, ubicacion: 'Palma', ajuste_pct: 20, gg_pct: 0, bi_pct: 0, iva_pct: 21, validez_dias: 30, estado: 'borrador', obra_id: null, origen: 'atlas',
+      fecha: addDias(hoy, -1), cabecera: 'PRESUPUESTO', autor: '', notas: 'Acceso complicado: +20 %. Dictado por WhatsApp a ATLAS.', condiciones: '', created_at: addDias(hoy, -1), updated_at: addDias(hoy, -1),
+      capitulos: [{ numero: '1', titulo: 'REFUERZO DE FORJADO', memoria: '', faltas: '', lineas: [
+        L('1.1', 'Mecanoviga · refuerzo de vigueta', 'ml', 9.6, 95, { partida_id: 1, material_pct: 55, jornadas_ud: 0.35, mediciones: [{ t: '3 viguetas', n: 3, l: 3.2, p: 9.6 }] }),
+        L('1.2', 'Reparación de viga castellana', 'ml', 8, 140, { partida_id: 3, jornadas_ud: 0.6 }),
+        L('1.3', 'Apuntalamiento provisional de forjado', 'm²', 60, 12, { partida_id: 2, material_pct: 25, jornadas_ud: 0.06 })] }] },
+    { id: 1, codigo: 'R4-26084', titulo: 'Reparación de forjado de garaje', cliente_id: 5, ubicacion: "C/ Neptú 12, s'Arenal", ajuste_pct: 0, gg_pct: 0, bi_pct: 0, iva_pct: 21, validez_dias: 30, estado: 'enviado', obra_id: null, origen: 'xls',
+      fecha: addDias(hoy, -3), cabecera: 'MEDICIONES Y PRESUPUESTO PARA REPARACIÓN DE FORJADO', autor: 'Arq. técnica Elena Prats (ejemplo)', notas: 'Mediciones del aparejador importadas desde Excel.', condiciones: '', created_at: addDias(hoy, -3), updated_at: addDias(hoy, -2),
+      capitulos: [
+        { numero: '1', titulo: 'REPARACIÓN DE FORJADO DE GARAJE', memoria: 'El forjado presenta corrosión de armaduras en viguetas y vigas planas.\nSe repararán las zonas dañadas y se reforzarán las viguetas que lo necesiten.', faltas: 'Residuos\nAndamios', lineas: [] },
+        { numero: '1.1', titulo: 'ACTUACIÓN EN VIGUETAS', memoria: '', faltas: '', lineas: [
+          L('1.1.1', 'REPARACIÓN DE VIGUETAS', 'Ml', 22.22, 85, { partida_id: 201, descripcion_larga: 'Saneado del hormigón, pasivado de armaduras y reconstrucción con mortero R4.\nIncluye protección final con pintura anticarbonatación.',
+            mediciones: [{ t: '1ª crujía', n: 2, l: 3.5, p: 7 }, { n: 1, l: 4.2, p: 4.2 }, { t: '2ª crujía', n: 3, l: 3, p: 9 }, { t: 'Previsión de incremento al sanear: 10%', n: 0.1, l: 20.2, p: 2.02, pct: 10 }] }),
+          L('1.1.2', 'REFUERZO DE VIGUETAS CON MECANOVIGA', 'Ml', 6.666, 120, { partida_id: 202, material_pct: 55, jornadas_ud: 0.35, mediciones: [{ t: 'Viguetas que necesitan refuerzo: 30%', n: 0.3, l: 22.22, p: 6.666, pct: 30 }] }),
+          L('1.1.3', 'PINTURA DE TECHO', 'M²', 100, 9.5, { partida_id: 203, material_pct: 40, jornadas_ud: 0.06, mediciones: [{ n: 1, l: 12.5, a: 8, p: 100 }] })] },
+        { numero: '2', titulo: 'MEDIOS AUXILIARES Y REDUCCIONES', memoria: '', faltas: '', lineas: [
+          L('2.1', 'ALQUILER DE PUNTALES', 'mes', 2, 150, { material_pct: 80, jornadas_ud: 0.5, mediciones: [{ n: 2, p: 2 }] }),
+          L('2.2', 'REDUCCIÓN EN ALIVIADERO', 'Ud', -1, 30, { mediciones: [{ n: -1, p: -1 }] })] }] },
+    { id: 2, codigo: '38', titulo: 'Refuerzo de pilar para reforma de local', cliente_id: 4, ubicacion: 'Palma', ajuste_pct: 0, gg_pct: 0, bi_pct: 0, iva_pct: 21, validez_dias: 30, estado: 'aceptado', obra_id: 3, origen: 'plataforma',
+      fecha: addDias(hoy, -9), cabecera: 'PRESUPUESTO', autor: '', notas: '', condiciones: '', created_at: addDias(hoy, -9), updated_at: addDias(hoy, -4),
+      capitulos: [{ numero: '1', titulo: 'REFUERZO DE PILARES', memoria: '', faltas: '', lineas: [
+        L('1.1', 'Encamisado de pilar', 'ud', 4, 1450, { partida_id: 5, material_pct: 40, jornadas_ud: 3 }),
+        L('1.2', 'Reparación de hormigón armado', 'm²', 187, 85, { partida_id: 4, material_pct: 30, jornadas_ud: 0 })] }] }
   ];
   DEMO.usuarios = (DEMO.usuarios || []).concat([
     { email: 'presidencia.neptuno@correo.example', nombre: 'Joan Mas (CP Edificio Neptuno)', rol: 'pendiente', estado: 'pendiente', solicitud: 'cliente', cliente_sugerido: 5, accesos: 0, created_at: addDias(hoy, 0) },
     { email: 'secretaria@r4.example', nombre: 'Secretaría R4', rol: 'administracion', estado: 'activo', solicitud: 'equipo', aprobado_por: 'direccion@r4.example', accesos: 31, ultimo_acceso: addDias(hoy, 0), created_at: addDias(hoy, -8) }
   ]);
 })();
+const lineasDe = (p) => (p.capitulos || []).flatMap((c) => c.lineas || []).concat(p.lineas || []);
+const r2 = (x) => { const v = Math.round(Number((Math.abs(x) * 100).toFixed(6))) / 100; return x < 0 ? -v : v; };   // como round() de Postgres (mitad hacia fuera)
 function totalesPres(p) {
-  const aj = 1 + num(p.ajuste_pct) / 100, l = p.lineas || [];
-  const sub = l.reduce((a, x) => a + num(x.cantidad) * num(x.precio), 0);
-  return { subtotal: sub, total: sub * aj, material: l.reduce((a, x) => a + num(x.cantidad) * num(x.precio) * num(x.material_pct) / 100, 0) * aj,
-    jornadas: Math.round(l.reduce((a, x) => a + num(x.cantidad) * num(x.jornadas_ud), 0) * 10) / 10, sin_precio: l.filter((x) => !num(x.precio)).length };
+  const l = lineasDe(p);
+  const pem = r2(l.reduce((a, x) => a + r2(num(x.cantidad) * num(x.precio)), 0));
+  const obra = r2(pem * (1 + num(p.ajuste_pct) / 100)), gg = r2(obra * num(p.gg_pct) / 100), bi = r2(obra * num(p.bi_pct) / 100);
+  const base = r2(obra + gg + bi), iva = r2(base * num(p.iva_pct ?? 21) / 100);
+  return { pem, subtotal: pem, ajuste: r2(obra - pem), gg, bi, base, total: base, iva, total_con_iva: r2(base + iva),
+    material: r2(l.reduce((a, x) => a + num(x.cantidad) * num(x.precio) * num(x.material_pct) / 100, 0) * (1 + num(p.ajuste_pct) / 100)),
+    jornadas: Math.round(l.reduce((a, x) => a + num(x.cantidad) * num(x.jornadas_ud), 0) * 10) / 10,
+    sin_precio: l.filter((x) => !num(x.precio) && num(x.cantidad)).length, partidas: l.length };
+}
+function serieSiguiente(d) {
+  const yy = new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Madrid' }).slice(2, 4), re = new RegExp('^R4-' + yy + '(\\d{3,4})$');
+  const n = Math.max(0, ...(d.presupuestos || []).map((p) => Number((String(p.codigo).match(re) || [])[1] || 0)), Number((String((d.config || {}).presupuesto_ultimo || '').match(re) || [])[1] || 0));
+  return 'R4-' + yy + String(n + 1).padStart(3, '0');
 }
 const costeJornada = (o, cat) => { const c = DEMO.config; return o && o.coste_mensual ? num(o.coste_mensual) / num(c.dias_nomina || 21) : num(cat === 'peon' ? c.coste_jornada_peon : c.coste_jornada_oficial); };
 function recalcDemo() {
@@ -176,11 +227,17 @@ function recalcDemo() {
   d.kpis_costes = { ci_mensual: Math.round(ciMes * 100) / 100, ci_anual: Math.round(ciMes * 1200) / 100, cd_12m: cd, ventas_12m: ve,
     pct_ci: ve > 0 ? Math.round(ciMes * 12 * 1000 / ve) / 10 : null, ratio_ci_cd: cd > 0 ? Math.round(ciMes * 12 * 100 / cd) / 100 : null,
     objetivo_beneficio: num(d.config.objetivo_beneficio || 20), umbral_ci: num(d.config.umbral_ci || 15), ventas_fuente: num(d.config.ventas_anuales_ref) ? 'referencia' : 'certificado_12m' };
-  d.presupuestos.forEach((p) => { p.totales = totalesPres(p); p.cliente_nombre = (R.clientesDe(d).find((x) => String(x.id) === String(p.cliente_id)) || {}).nombre; });
+  d.presupuestos.forEach((p) => { p.totales = totalesPres(p); p.capitulos_n = (p.capitulos || []).length; p.cliente_nombre = (R.clientesDe(d).find((x) => String(x.id) === String(p.cliente_id)) || {}).nombre; });
+  d.serie_siguiente = serieSiguiente(d);
+  const fu = new Map(); [...d.partidas, ...(d.partidas_otras || [])].forEach((x) => { const k = [x.fuente, x.anio || '', x.fuente_ref || '', x.cliente_id || ''].join('|');
+    const f = fu.get(k) || { fuente: x.fuente, anio: x.anio || null, fuente_ref: x.fuente_ref || null, cliente_id: x.cliente_id || null, cliente_nombre: (R.clientesDe(d).find((c) => String(c.id) === String(x.cliente_id)) || {}).nombre || null, partidas: 0, activas: 0, sin_precio: 0 };
+    f.partidas++; if (x.activo !== false) f.activas++; if (x.precio == null) f.sin_precio++; fu.set(k, f); });
+  d.partidas_fuentes = [...fu.values()];
   d.permisos = Object.fromEntries(Object.keys(MATRIZ).map((k) => [k, (MATRIZ[k] || []).includes(rolActual())]));
 }
 let nid = 1000;
 recalcDemo();
+R.G = { perm, num, n1, numES, cantidad, opts, clienteOpts, segs, hoyISO, addDias, fmtD, fmtDc, obraDe, EST_PRES, totalesPres, lineasDe, serieSiguiente, recalcDemo, vacio, ir: (h) => (location.hash === h ? render() : (location.hash = h)), nid: () => nid++ };
 R.demoHooks.push((p, d) => {
   const quien = rolNom(rolActual());
   const ok = (r) => { recalcDemo(); return r || {}; };
@@ -206,14 +263,8 @@ R.demoHooks.push((p, d) => {
       return ok({ stock: a.stock, aviso: a.stock < 0 ? 'stock negativo: falta registrar una entrada' : null }); }
     case 'cert_set': { const o = d.obras.find((x) => x.id === Number(p.obra_id)); o.certificaciones.push({ id: nid++, numero: o.certificaciones.length + 1, tipo: p.tipo || 'parcial', fecha: p.fecha || hoyISO(), importe: num(p.importe), estado: 'borrador', notas: p.notas }); return ok(); }
     case 'cert_estado': case 'cert_conforme': { for (const o of d.obras) { const c = o.certificaciones.find((x) => x.id === Number(p.id)); if (c) { c.estado = p.estado || 'conforme'; if (c.estado === 'conforme') c.conforme_por = p.op === 'cert_conforme' ? 'Cliente (portal)' : 'Dirección'; if (c.tipo === 'final' && c.estado === 'conforme') o.estado = 'terminada'; if (c.tipo === 'final' && c.estado === 'facturada') o.estado = 'facturada'; } } return ok(); }
-    case 'partida_set': { const x = d.partidas.find((y) => y.id === Number(p.id)); if (x) Object.assign(x, { precio: p.precio === '' ? null : num(p.precio), material_pct: num(p.material_pct), jornadas_ud: num(p.jornadas_ud), ejemplo: false }); return ok(); }
-    case 'presupuesto_set': { let x = p.id ? d.presupuestos.find((y) => y.id === Number(p.id)) : null;
-      if (!x) { x = { id: nid++, estado: 'borrador', origen: 'plataforma', created_at: new Date().toISOString() }; d.presupuestos.unshift(x); }
-      Object.assign(x, { codigo: p.codigo || x.codigo, titulo: p.titulo || x.titulo, cliente_id: p.cliente_id ? Number(p.cliente_id) : null, ubicacion: p.ubicacion, ajuste_pct: num(p.ajuste_pct), notas: p.notas, updated_at: new Date().toISOString(),
-        lineas: (p.lineas || []).map((l) => ({ ...l, cantidad: num(l.cantidad), precio: num(l.precio), material_pct: num(l.material_pct), jornadas_ud: num(l.jornadas_ud) })) });
-      return ok({ id: x.id }); }
     case 'presupuesto_estado': { const x = d.presupuestos.find((y) => y.id === Number(p.id)); x.estado = p.estado;
-      if (p.estado === 'aceptado') { const t = totalesPres(x); const id = nid++; d.obras.push({ id, codigo: x.codigo, titulo: x.titulo, cliente_id: x.cliente_id, ubicacion: x.ubicacion, estado: 'planificada', fecha_inicio: p.fecha_inicio || null, oficiales: 2, peones: 1, periodo_control: 'semanal', presupuesto_url: '', notas: '', certificaciones: [], lineas: [{ linea: 0, version: 0, importe: t.total, jornadas: t.jornadas, material: t.material, motivo: 'Presupuesto ' + x.codigo + ' aceptado' }] }); x.obra_id = id; }
+      if (p.estado === 'aceptado') { const t = totalesPres(x); const id = nid++; x.obra_id = id; d.obras.push({ id, codigo: x.codigo, titulo: x.titulo, cliente_id: x.cliente_id, ubicacion: x.ubicacion, estado: 'planificada', fecha_inicio: p.fecha_inicio || null, oficiales: 2, peones: 1, periodo_control: 'semanal', presupuesto_url: '', notas: '', certificaciones: [], lineas: [{ linea: 0, version: 0, importe: t.total, jornadas: t.jornadas, material: t.material, motivo: 'Presupuesto ' + x.codigo + ' aceptado' }] }); x.obra_id = id; }
       return ok({ obra_id: x.obra_id }); }
     default: return undefined;
   }
@@ -222,7 +273,7 @@ R.demoHooks.push((p, d) => {
 /* ---------- textos de ayuda (i) ---------- */
 Object.assign(INFO, {
   'mi-jornada': 'Lo que te toca hoy según tu rol: partes de personal, control semanal de obras, facturas de material, almacén, certificaciones y presupuestos pendientes.',
-  presupuestos: 'Presupuestos con partidas estándar (mecanoviga, viga castellana, apuntalamiento…) y ajuste en % por dificultad. Al aceptarlo, Dirección lo «cuelga» en Obras con su código. ATLAS podrá prepararlos por WhatsApp (texto, audio o foto del checklist).',
+  presupuestos: 'Presupuestos con la serie R4-AANNN (cambia de año automáticamente), por capítulos, partidas y mediciones como el Excel de R4. Partidas de tres fuentes: base R4 (50-60 propias), libro de precios de la construcción (una edición por año) y partidas del arquitecto, aparejador o ingeniero de cada cliente (importando su Excel o BC3). Documento con el formato y logo de R4 listo para imprimir o PDF. Al aceptarlo, Dirección lo «cuelga» en Obras con su código. ATLAS podrá prepararlos por WhatsApp (texto, audio o foto del checklist).',
   obras: 'Ficha de cada obra con su código, presupuesto adjunto, cuadrilla (oficiales y peones) y fecha de inicio. El avance es la mano de obra registrada en los partes frente a la del presupuesto; la fecha de fin se calcula sola. Modificaciones (mod) y extensiones (ext): manda el último mod.',
   planning: 'Planning de cuadrillas: a la izquierda cada obra (código), arriba las fechas. Las barras salen de Obras (inicio + fin calculado) y se recalculan con cada modificación. Sirve para saber cuándo queda libre cada cuadrilla.',
   costes: 'Costes directos (mano de obra con nómina y Seguridad Social, material y gasolina) e indirectos (estructura, oficina, seguros, prevención). Beneficio real = margen sobre coste directo − % de coste indirecto. Ingesta: formulario, pegar desde Excel o leer PDF/foto con IA.',
@@ -243,14 +294,14 @@ views['mi-jornada'] = () => {
   if (perm('facturar')) obras.forEach((o) => (o.certificaciones || []).filter((c) => c.estado === 'conforme').forEach((c) => t.push(['ok', `Facturar certificación ${c.tipo} nº ${c.numero} · obra ${o.codigo}`, eur.format(c.importe) + ' · ' + (c.conforme_por || 'conforme'), 'data-go="#facturacion"', 'Facturar'])));
   if (perm('almacen')) (d.articulos || []).filter((a) => num(a.stock) < num(a.minimo)).forEach((a) => t.push([num(a.stock) < 0 ? 'crit' : 'warn', `Reponer: ${a.nombre}`, `Stock ${n1(a.stock)} ${a.unidad} · mínimo ${n1(a.minimo)}`, 'data-go="#almacen"', 'Almacén']));
   if (perm('presupuestos')) (d.presupuestos || []).filter((p) => p.estado === 'borrador').forEach((p) => t.push(['', `Terminar presupuesto ${p.codigo}`, p.titulo, `data-go-pres="${p.id}"`, 'Abrir']));
-  if (perm('precios')) { const n = (d.partidas || []).filter((x) => x.precio == null).length; if (n) t.push(['warn', `Fijar el precio de ${n} partida${n > 1 ? 's' : ''} estándar`, 'Sin precio no se puede presupuestar con ATLAS', 'data-go="#presupuestos"', 'Catálogo']); }
+  if (perm('precios')) { const n = (d.partidas || []).filter((x) => x.precio == null).length; if (n) t.push(['warn', `Fijar el precio de ${n} partida${n > 1 ? 's' : ''} de la base R4`, 'Sin precio no se puede presupuestar con ATLAS', 'data-go="#presupuestos" data-p-tab-go="base"', 'Base de partidas']); }
   if (perm('accesos')) (d.usuarios || []).filter((u) => u.estado === 'pendiente').forEach((u) => t.push(['warn', `Aprobar acceso de ${u.nombre || u.email}`, u.solicitud === 'cliente' ? 'Pide acceso como cliente' : 'Pide acceso como equipo', 'data-go="#equipo"', 'Revisar']));
   const u = live.user || {};
   const acciones = [
     perm('partes') && enCurso.length && [`data-go-obra="${enCurso[0].id}" data-obra-tab-go="parte"`, 'Parte de personal', 'Quién ha ido hoy a cada obra'],
     perm('costes_obra') && ['data-go="#costes" data-costes-tab-go="ingesta"', 'Factura de material', 'Formulario, Excel, PDF o foto'],
     perm('almacen') && ['data-go="#almacen"', 'Salida de almacén', 'Material a obra sin factura'],
-    perm('presupuestos') && ['data-go-pres="nuevo"', 'Nuevo presupuesto', 'Partidas estándar + ajuste %'],
+    perm('presupuestos') && ['data-go-pres="nuevo"', 'Nuevo presupuesto', 'Serie R4 · base de partidas o mediciones del arquitecto'],
     ['data-go="#planning"', 'Planning', 'Cuándo queda libre cada cuadrilla']
   ].filter(Boolean);
   return `${liveBanner()}
@@ -558,70 +609,7 @@ views.almacen = () => {
   ${panel('Movimientos recientes', `<div class="tbl-wrap"><table><thead><tr><th>Fecha</th><th>Movimiento</th><th>Artículo</th><th class="n">Cantidad</th><th>Obra</th><th>Origen</th><th>Nota</th></tr></thead><tbody>${ms.map((m) => { const o = obraDe(m.obra_id); return `<tr><td class="small">${fmtDc(m.fecha)}</td><td>${m.tipo === 'entrada' ? pill('Entrada', 'ok') : pill('Salida', 'info')}</td><td>${e2(m.articulo)}</td><td class="n">${n1(m.cantidad)} ${e2(m.unidad || '')}</td><td>${o ? '<b>' + e2(o.codigo) + '</b>' : '—'}</td><td>${pill(m.origen)}</td><td class="small">${e2(m.nota || '')}</td></tr>`; }).join('') || '<tr><td colspan="7" class="muted">Sin movimientos.</td></tr>'}</tbody></table></div>`, '', true)}`;
 };
 
-/* ---------- 04 Presupuestos ---------- */
-function abrirPres(id) {
-  if (id === 'nuevo') {
-    const sig = Math.max(0, ...[...(D().presupuestos || []), ...(D().obras || [])].map((x) => parseInt(x.codigo, 10) || 0)) + 1;
-    ui.draft = { codigo: String(sig), titulo: '', cliente_id: '', ubicacion: '', ajuste_pct: 0, notas: '', lineas: [], estado: 'borrador' };
-  } else {
-    const p = (D().presupuestos || []).find((x) => String(x.id) === String(id)); if (!p) return;
-    ui.draft = JSON.parse(JSON.stringify({ id: p.id, codigo: p.codigo, titulo: p.titulo, cliente_id: p.cliente_id || '', ubicacion: p.ubicacion || '', ajuste_pct: num(p.ajuste_pct), notas: p.notas || '', estado: p.estado, obra_id: p.obra_id, origen: p.origen, lineas: (p.lineas || []).map((l) => ({ ...l, cantidad_txt: l.cantidad_txt || n1(l.cantidad) })) }));
-  }
-  ui.presId = id;
-}
-views.presupuestos = () => {
-  if (!perm('ver_presupuestos')) return panel('Presupuestos', vacio('Tu rol no tiene acceso a presupuestos.'));
-  const d = D(), ps = d.presupuestos || [];
-  if (ui.presId && ui.presId !== 'nuevo' && !ps.find((p) => String(p.id) === String(ui.presId))) ui.presId = null;
-  if (!ui.presId && ps[0]) abrirPres(ps[0].id);
-  if (!ui.presId && perm('presupuestos')) abrirPres('nuevo');
-  return `${liveBanner()}<div class="crm-shell obras-shell">
-    <section class="panel crm-list"><header><h2>Presupuestos</h2><div class="meta">${perm('presupuestos') ? '<button class="btn primary" type="button" data-go-pres="nuevo">+ Nuevo</button>' : ''}</div></header><div class="body flush"><div role="listbox" aria-label="Presupuestos">
-      ${ps.map((p) => { const e = EST_PRES[p.estado] || [p.estado, '']; return `<button class="crm-row obra-row" type="button" aria-selected="${String(p.id) === String(ui.presId)}" data-go-pres="${p.id}"><span class="codigo">${e2(p.codigo)}</span><span style="min-width:0"><span class="nm">${e2(p.titulo)}</span><span class="sb">${e2(p.cliente_nombre || '—')}${p.origen === 'atlas' ? ' · por ATLAS' : ''}</span></span><span class="obra-st">${pill(e[0], e[1])}<span class="small muted">${eur.format(num((p.totales || {}).total))}</span></span></button>`; }).join('') || '<p class="muted" style="padding:16px">Sin presupuestos.</p>'}
-    </div></div></section>
-    <div>${ui.draft ? editorPres() : ''}</div></div>
-  ${catalogo()}`;
-};
-function editorPres() {
-  const x = ui.draft, t = totalesPres(x), ed = perm('presupuestos') && ['borrador', 'enviado'].includes(x.estado || 'borrador');
-  const partidas = (D().partidas || []).filter((p) => p.activo !== false);
-  const dis = ed ? '' : 'disabled';
-  return panel(x.id ? `Presupuesto ${e2(x.codigo)}` : 'Nuevo presupuesto', `<form id="pres-form" class="pres-form">
-    <div class="form-grid">
-      <label for="pr-cod">Código</label><input id="pr-cod" data-d="codigo" value="${e2(x.codigo)}" ${x.id ? 'disabled' : ''} required>
-      <label for="pr-tit">Trabajo</label><input id="pr-tit" data-d="titulo" value="${e2(x.titulo)}" ${dis} required placeholder="Mecanovigas en garaje">
-      <label for="pr-cli">Cliente</label><select id="pr-cli" data-d="cliente_id" ${dis}>${clienteOpts(x.cliente_id)}</select>
-      <label for="pr-ubi">Ubicación</label><input id="pr-ubi" data-d="ubicacion" value="${e2(x.ubicacion)}" ${dis}>
-    </div>
-    <div class="tbl-wrap" style="margin-top:14px"><table class="pres-tbl"><thead><tr><th>Partida</th><th>Cantidad</th><th>Ud</th><th class="n">Precio</th><th class="n">Importe</th><th></th></tr></thead><tbody>
-      ${x.lineas.map((l, i) => `<tr><td><input data-l="${i}" data-k="descripcion" value="${e2(l.descripcion)}" ${dis} aria-label="Descripción"></td><td><input class="in-n" data-l="${i}" data-k="cantidad_txt" value="${e2(l.cantidad_txt ?? n1(l.cantidad))}" ${dis} aria-label="Cantidad" title="Admite 3x3,20"></td><td>${e2(l.unidad)}</td><td class="n"><input class="in-n" data-l="${i}" data-k="precio" value="${num(l.precio) ? e2(l.precio) : ''}" placeholder="pendiente" ${dis} aria-label="Precio"></td><td class="n" data-imp="${i}">${eur2.format(num(l.cantidad) * num(l.precio))}</td><td>${ed ? `<button class="btn" type="button" data-l-del="${i}" aria-label="Quitar">×</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">Añade partidas del catálogo.</td></tr>'}
-    </tbody></table></div>
-    ${ed ? `<div class="row" style="gap:8px;margin-top:10px"><select id="pr-add" aria-label="Partida estándar">${opts(partidas.map((p) => [p.id, p.codigo + ' · ' + p.descripcion + (p.precio == null ? ' (sin precio)' : '')]), '')}</select><button class="btn" type="button" data-l-add>Añadir partida</button></div>` : ''}
-    <div class="pres-tot" id="pres-tot">${totPresHTML(t, x)}</div>
-    <div class="form-grid" style="margin-top:12px"><label for="pr-aj">Ajuste por dificultad (%)</label><input id="pr-aj" data-d="ajuste_pct" value="${e2(x.ajuste_pct)}" inputmode="decimal" ${dis} placeholder="20 = acceso complicado">
-      <label for="pr-not">Notas</label><input id="pr-not" data-d="notas" value="${e2(x.notas)}" ${dis}></div>
-    <div class="row" style="gap:10px;margin-top:14px;flex-wrap:wrap">
-      ${ed ? `<button class="btn primary" type="submit" ${live.busy ? 'disabled' : ''}>Guardar</button>` : ''}
-      ${x.id && x.estado === 'borrador' && perm('presupuestos') ? `<button class="btn" type="button" data-pres-estado="enviado">Marcar enviado al cliente</button>` : ''}
-      ${x.id && ['borrador', 'enviado'].includes(x.estado) && perm('aprobar') ? `<label class="small muted">Inicio <input type="date" id="pr-ini" value="${addDias(hoyISO(), 7)}"></label><button class="btn primary" type="button" data-pres-estado="aceptado">Aceptar y abrir obra</button>` : ''}
-      ${x.id && ['borrador', 'enviado'].includes(x.estado) && perm('presupuestos') ? `<button class="btn" type="button" data-pres-estado="rechazado">Rechazado</button>` : ''}
-      ${x.obra_id ? `<button class="btn" type="button" data-go-obra="${x.obra_id}">Ver obra ${e2(x.codigo)}</button>` : ''}
-    </div></form>`, `${x.estado ? pill((EST_PRES[x.estado] || [x.estado])[0], (EST_PRES[x.estado] || [0, ''])[1]) : ''}${x.origen === 'atlas' ? '<span class="agent">ATLAS</span>' : ''}`);
-}
-function totPresHTML(t, x) {
-  const dias = Math.ceil(t.jornadas / 3);
-  return `<span>Subtotal <b>${eur2.format(t.subtotal)}</b></span><span>Ajuste <b>${num(x.ajuste_pct) >= 0 ? '+' : ''}${n1(x.ajuste_pct)} %</b></span><span class="big">Total <b>${eur2.format(t.total)}</b></span><span>Material <b>${eur.format(t.material)}</b> · Mano de obra <b>${eur.format(t.total - t.material)}</b></span><span>${n1(t.jornadas)} jornadas ≈ ${dias} día${dias === 1 ? '' : 's'} con 2 oficiales + 1 peón</span>${t.sin_precio ? `<span>${pill(t.sin_precio + ' sin precio', 'warn')}</span>` : ''}`;
-}
-function catalogo() {
-  const ps = D().partidas || [], ed = perm('precios');
-  const pend = ps.filter((p) => p.precio == null).length;
-  return panel('Catálogo de partidas estándar', `<div class="tbl-wrap"><table><thead><tr><th>Código</th><th>Partida</th><th>Ud</th><th class="n">Precio</th><th class="n">% material</th><th class="n">Jornadas/ud</th><th></th></tr></thead><tbody>${ps.map((p) => `<tr><td class="mono small">${e2(p.codigo)}</td><td>${e2(p.descripcion)}<div class="muted small">${e2(p.familia || '')}</div></td><td>${e2(p.unidad)}</td>
-    <td class="n">${ed ? `<input class="in-n" data-pt="${p.id}" data-k="precio" value="${p.precio == null ? '' : e2(p.precio)}" placeholder="pendiente" aria-label="Precio de ${e2(p.codigo)}">` : p.precio == null ? pill('Pendiente', 'warn') : eur2.format(num(p.precio))}</td>
-    <td class="n">${ed ? `<input class="in-n" data-pt="${p.id}" data-k="material_pct" value="${e2(p.material_pct)}" aria-label="% material">` : n1(p.material_pct)}</td>
-    <td class="n">${ed ? `<input class="in-n" data-pt="${p.id}" data-k="jornadas_ud" value="${e2(p.jornadas_ud)}" aria-label="Jornadas por unidad">` : n1(p.jornadas_ud)}</td>
-    <td>${ed ? `<button class="btn" type="button" data-pt-save="${p.id}">Guardar</button>` : ''}${p.ejemplo ? ' ' + pill('ejemplo') : ''}</td></tr>`).join('')}</tbody></table></div>
-    <p class="muted small" style="margin:10px 16px 14px">${pend ? `<b>${pend} partidas sin precio</b>: R4 enviará la fórmula y los precios (mecanoviga, viga castellana, apuntalamiento…). ` : ''}ATLAS usará este catálogo para preparar presupuestos por WhatsApp: «Hola ATLAS, 3 mecanovigas de 3,20 m, 8 ml de viga castellana y 60 m² de apuntalamiento».</p>`, pend ? pill(pend + ' pendientes', 'warn') : srcTag(isLive()), true);
-}
+/* ---------- 04 Presupuestos: public/presupuestos.js (v1.6) ---------- */
 
 /* ---------- 09 Facturación: certificaciones (encima del modo VERI*FACTU) ---------- */
 const facturacionBase = views.facturacion;
@@ -653,7 +641,7 @@ function clientesPortal() {
 /* ---------- Portal del cliente ---------- */
 views['portal-cliente'] = () => {
   let p = isLive() ? (D().portal || {}) : null;
-  if (!p) { const c = R.clientesDe(DEMO).find((x) => x.id === 5) || {}; p = { cliente: c, obras: DEMO.obras.filter((o) => o.cliente_id === 5), presupuestos: DEMO.presupuestos.filter((x) => x.cliente_id === 5 && ['enviado', 'aceptado'].includes(x.estado)).map((x) => ({ ...x, total: totalesPres(x).total })) }; }
+  if (!p) { const c = R.clientesDe(DEMO).find((x) => x.id === 5) || {}; p = { cliente: c, obras: DEMO.obras.filter((o) => o.cliente_id === 5), presupuestos: DEMO.presupuestos.filter((x) => x.cliente_id === 5 && ['enviado', 'aceptado'].includes(x.estado)).map((x) => ({ ...x, total: totalesPres(x).total, total_con_iva: totalesPres(x).total_con_iva })) }; }
   const c = p.cliente || {}, obras = p.obras || [];
   return `<section class="panel portal-cli-hola"><div class="body"><img src="assets/r4-logo.svg" alt="R4 Rehabilitación de Estructuras" width="170" height="36"><h2>Hola${c.nombre ? ', ' + e2(String(c.nombre).split(' ')[0]) : ''}</h2><p class="muted" style="margin:0">${e2(c.empresa || '')}${c.empresa ? ' · ' : ''}Aquí sigues tu obra con R4: avance, fechas previstas y certificaciones.${isLive() ? '' : ' <b>Demostración.</b>'}</p></div></section>
   ${obras.length ? obras.map((o) => { const e = EST_OBRA[o.estado] || [o.estado, '']; return `<section class="panel"><header><h2>Obra ${e2(o.codigo)} · ${e2(o.titulo)}</h2><div class="meta">${pill(e[0], e[1])}</div></header><div class="body">
@@ -661,14 +649,14 @@ views['portal-cliente'] = () => {
     ${o.ubicacion ? `<p class="muted" style="margin:12px 0">${e2(o.ubicacion)}</p>` : ''}
     <h3 class="h3">Certificaciones</h3>${(o.certificaciones || []).filter((x) => x.estado !== 'borrador').length ? `<ul class="certs">${(o.certificaciones || []).filter((x) => x.estado !== 'borrador').map((x) => { const on = ui.confirmCert === x.id; return `<li><span class="codigo">${x.numero}</span><span><b>${x.tipo === 'final' ? 'Certificación final' : 'Certificación parcial'} · ${eur.format(num(x.importe))}</b><span class="muted small" style="display:block">${fmtD(x.fecha)}${x.notas ? ' · ' + e2(x.notas) : ''}</span></span><span class="cert-acc">${x.estado === 'enviada' ? `<button class="btn ${on ? 'danger' : 'primary'}" type="button" data-cli-conforme="${x.id}">${on ? '¿Confirmas? Toca otra vez' : 'Doy mi conformidad'}</button>` : pill(x.estado === 'conforme' ? 'Conforme · pendiente de factura' : 'Facturada', x.estado === 'conforme' ? 'ok' : 'acc')}</span></li>`; }).join('')}</ul>` : vacio('Todavía no hay certificaciones.')}
   </div></section>`; }).join('') : panel('Tu obra', vacio('Aún no hay obras abiertas a tu nombre. Cuando R4 acepte tu presupuesto, la verás aquí.'))}
-  ${(p.presupuestos || []).length ? panel('Tus presupuestos', `<div class="tbl-wrap"><table><thead><tr><th>Código</th><th>Trabajo</th><th>Estado</th><th class="n">Total</th></tr></thead><tbody>${p.presupuestos.map((x) => `<tr><td><b>${e2(x.codigo)}</b></td><td>${e2(x.titulo)}</td><td>${pill((EST_PRES[x.estado] || [x.estado])[0], (EST_PRES[x.estado] || [0, ''])[1])}</td><td class="n">${eur.format(num(x.total))}</td></tr>`).join('')}</tbody></table></div>`, '', true) : ''}
+  ${(p.presupuestos || []).length ? panel('Tus presupuestos', `<div class="tbl-wrap"><table><thead><tr><th>Nº</th><th>Trabajo</th><th>Estado</th><th class="n">Total (IVA incl.)</th><th></th></tr></thead><tbody>${p.presupuestos.map((x) => `<tr><td><b>${e2(x.codigo)}</b></td><td>${e2(x.titulo)}</td><td>${pill((EST_PRES[x.estado] || [x.estado])[0], (EST_PRES[x.estado] || [0, ''])[1])}</td><td class="n">${eur2.format(num(x.total_con_iva ?? x.total))}</td><td><button class="btn" type="button" data-p-doc="${x.id}">Ver presupuesto</button></td></tr>`).join('')}</tbody></table></div>`, '', true) : ''}
   <p class="portal-note">¿Dudas? Escribe a R4 por WhatsApp: te atiende ATLAS, nuestro asistente. R4 Rehabilitación de Estructuras · Arenal (Mallorca)</p>`;
 };
 
 /* ---------- eventos ---------- */
 const ir = (hash) => { if (location.hash === hash) render(); else location.hash = hash; };
 view.addEventListener('click', (e) => {
-  const t = e.target.closest('[data-obra],[data-obra-tab],[data-obras-filtro],[data-obra-nueva],[data-obra-cancelar],[data-go],[data-go-obra],[data-go-pres],[data-costes-tab],[data-eq-tab],[data-cert],[data-coste-del],[data-op-save],[data-pt-save],[data-l-add],[data-l-del],[data-pres-estado],[data-excel-guardar],[data-ia-guardar],[data-ia-descartar],[data-cli-conforme],[data-eq-tab-go]');
+  const t = e.target.closest('[data-obra],[data-obra-tab],[data-obras-filtro],[data-obra-nueva],[data-obra-cancelar],[data-go],[data-go-obra],[data-go-pres],[data-costes-tab],[data-eq-tab],[data-cert],[data-coste-del],[data-op-save],[data-excel-guardar],[data-ia-guardar],[data-ia-descartar],[data-cli-conforme],[data-eq-tab-go]');
   if (!t) return;
   const ds = t.dataset;
   if (ds.costesTabGo) ui.costesTab = ds.costesTabGo;
@@ -676,7 +664,7 @@ view.addEventListener('click', (e) => {
   if (ds.eqTabGo) { ui.eqTab = ds.eqTabGo; }
   if (ds.obra !== undefined && t.classList.contains('obra-row')) { ui.obraId = Number(ds.obra); ui.nuevaObra = false; render(); return; }
   if (ds.goObra !== undefined) { e.preventDefault(); ui.obraId = Number(ds.goObra); ui.nuevaObra = false; if (ds.obraTabGo) ui.obraTab = ds.obraTabGo; if (ui.obraTab === 'parte') ui.parteFecha = hoyISO(); ir('#obras'); return; }
-  if (ds.goPres !== undefined) { abrirPres(ds.goPres === 'nuevo' ? 'nuevo' : Number(ds.goPres)); ir('#presupuestos'); return; }
+  if (ds.goPres !== undefined) { if (R.P) R.P.abrir(ds.goPres === 'nuevo' ? 'nuevo' : Number(ds.goPres)); ir('#presupuestos'); return; }
   if (ds.go) { e.preventDefault(); ir(ds.go); return; }
   if (ds.obraTab) { ui.obraTab = ds.obraTab; render(); return; }
   if (ds.obrasFiltro) { ui.soloCurso = ds.obrasFiltro === 'curso'; render(); return; }
@@ -688,13 +676,6 @@ view.addEventListener('click', (e) => {
   if (ds.cert) { const est = ds.certEstado; return act({ op: 'cert_estado', id: Number(ds.cert), estado: est }, { enviada: 'Certificación enviada al cliente: puede dar su conformidad en su portal.', conforme: 'Certificación conforme: lista para facturar.', facturada: 'Certificación marcada como facturada.', borrador: 'Certificación vuelta a borrador.' }[est] || 'Hecho.'); }
   if (ds.costeDel) { const id = Number(ds.costeDel); if (ui.borrar !== id) { ui.borrar = id; render(); setTimeout(() => { if (ui.borrar === id) { ui.borrar = null; render(); } }, 5000); return; } ui.borrar = null; return act({ op: 'coste_del', id }, 'Coste borrado.'); }
   if (ds.opSave) { const id = Number(ds.opSave); const inp = view.querySelector(`[data-op-coste="${id}"]`); return act({ op: 'operario_set', id, coste_mensual: inp ? inp.value.trim() : '' }, 'Nómina guardada: coste por jornada actualizado.'); }
-  if (ds.ptSave) { const id = Number(ds.ptSave); const v = (k) => (view.querySelector(`[data-pt="${id}"][data-k="${k}"]`) || {}).value; return act({ op: 'partida_set', id, precio: String(v('precio') || '').trim(), material_pct: v('material_pct'), jornadas_ud: v('jornadas_ud') }, 'Partida guardada.'); }
-  if (ds.lAdd !== undefined) { const sel = document.getElementById('pr-add'); const p = (D().partidas || []).find((x) => String(x.id) === sel.value); if (!p) return; ui.draft.lineas.push({ partida_id: p.id, descripcion: p.descripcion, unidad: p.unidad, cantidad: 1, cantidad_txt: '1', precio: p.precio == null ? 0 : num(p.precio), material_pct: num(p.material_pct), jornadas_ud: num(p.jornadas_ud) }); render(); return; }
-  if (ds.lDel !== undefined) { ui.draft.lineas.splice(Number(ds.lDel), 1); render(); return; }
-  if (ds.presEstado) {
-    const x = ui.draft, est = ds.presEstado, ini = (document.getElementById('pr-ini') || {}).value;
-    return Promise.resolve(act(Object.assign({ op: 'presupuesto_estado', id: x.id, estado: est }, est === 'aceptado' && ini ? { fecha_inicio: ini } : {}), est === 'aceptado' ? 'Presupuesto aceptado: la obra ' + x.codigo + ' ya está en Obras.' : 'Presupuesto ' + est + '.')).then(() => { abrirPres(x.id); render(); });
-  }
   if (ds.excelGuardar !== undefined && ui.excel) {
     const costes = ui.excel.filas.map((f) => ({ tipo: f.tipo, categoria: f.categoria, obra_id: f.obra ? f.obra.id : undefined, concepto: f.concepto, proveedor: f.proveedor || undefined, importe: f.importe, fecha: f.fecha || undefined, periodicidad: f.periodicidad, origen: 'excel' }));
     return Promise.resolve(act({ op: 'coste_add', costes }, (r) => (r && r.insertados || costes.length) + ' costes importados desde Excel.')).then(() => { ui.excel = null; render(); });
@@ -707,24 +688,12 @@ view.addEventListener('click', (e) => {
   if (ds.iaDescartar !== undefined) { ui.ia = null; render(); return; }
   if (ds.cliConforme) { const id = Number(ds.cliConforme); if (ui.confirmCert !== id) { ui.confirmCert = id; render(); setTimeout(() => { if (ui.confirmCert === id) { ui.confirmCert = null; render(); } }, 5000); return; } ui.confirmCert = null; return act({ op: 'cert_conforme', id }, 'Gracias: tu conformidad queda registrada y R4 emitirá la factura.'); }
 });
-// Editor de presupuesto: escribe en el borrador sin repintar (no se pierde el foco) y actualiza totales
-view.addEventListener('input', (e) => {
-  const el = e.target, x = ui.draft; if (!x) return;
-  if (el.dataset.d) { x[el.dataset.d] = el.value; if (el.dataset.d === 'ajuste_pct') { x.ajuste_pct = numES(el.value) || 0; } }
-  else if (el.dataset.l !== undefined) {
-    const l = x.lineas[Number(el.dataset.l)]; if (!l) return;
-    if (el.dataset.k === 'cantidad_txt') { l.cantidad_txt = el.value; l.cantidad = cantidad(el.value) || 0; }
-    else if (el.dataset.k === 'precio') l.precio = numES(el.value) || 0; else l[el.dataset.k] = el.value;
-    const c = view.querySelector(`[data-imp="${el.dataset.l}"]`); if (c) c.textContent = eur2.format(num(l.cantidad) * num(l.precio));
-  } else return;
-  const tt = document.getElementById('pres-tot'); if (tt) tt.innerHTML = totPresHTML(totalesPres(x), x);
-});
 view.addEventListener('change', (e) => { if (e.target.dataset.parteFecha !== undefined) { ui.parteFecha = e.target.value || hoyISO(); render(); } });
 const fv = (fd, k) => { const v = fd.get(k); return v == null ? undefined : String(v).trim(); };
 const sinVacios = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined && v !== ''));
 view.addEventListener('submit', async (e) => {
   const f = e.target, fd = new FormData(f);
-  const ids = ['parte-form', 'version-form', 'coste-obra-form', 'cert-form', 'obra-form', 'coste-form', 'excel-form', 'ia-form', 'mov-form', 'art-form', 'operario-form', 'tarifas-form', 'pres-form'];
+  const ids = ['parte-form', 'version-form', 'coste-obra-form', 'cert-form', 'obra-form', 'coste-form', 'excel-form', 'ia-form', 'mov-form', 'art-form', 'operario-form', 'tarifas-form'];
   if (!ids.includes(f.id)) return;
   e.preventDefault(); e.stopImmediatePropagation();
   const obra = Number(f.dataset.obra);
@@ -752,16 +721,6 @@ view.addEventListener('submit', async (e) => {
   if (f.id === 'art-form') return act(sinVacios({ op: 'articulo_set', nombre: fv(fd, 'nombre'), unidad: fv(fd, 'unidad'), coste_unitario: fv(fd, 'coste_unitario'), minimo: fv(fd, 'minimo') }), 'Artículo creado.');
   if (f.id === 'operario-form') return act(sinVacios({ op: 'operario_set', nombre: fv(fd, 'nombre'), categoria: fv(fd, 'categoria'), coste_mensual: fv(fd, 'coste_mensual') }), 'Operario añadido.');
   if (f.id === 'tarifas-form') { const config = {}; ['coste_jornada_oficial', 'coste_jornada_peon', 'dias_nomina', 'ventas_anuales_ref', 'objetivo_beneficio', 'umbral_ci', 'correo_materiales'].forEach((k) => { config[k] = fv(fd, k) || ''; }); return act({ op: 'set_config', config }, 'Tarifas y objetivos guardados.'); }
-  if (f.id === 'pres-form') {
-    const x = ui.draft;
-    const p = { op: 'presupuesto_set', id: x.id, codigo: x.id ? undefined : x.codigo, titulo: x.titulo, cliente_id: x.cliente_id || undefined, ubicacion: x.ubicacion, ajuste_pct: x.ajuste_pct, notas: x.notas,
-      lineas: x.lineas.map((l) => sinVacios({ partida_id: l.partida_id, descripcion: l.descripcion, unidad: l.unidad, cantidad: num(l.cantidad), precio: num(l.precio), material_pct: num(l.material_pct), jornadas_ud: num(l.jornadas_ud) })) };
-    Object.keys(p).forEach((k) => (p[k] === undefined || p[k] === '') && delete p[k]);
-    if (!x.id && (!p.codigo || !p.titulo)) { toast('Pon código y trabajo.'); return; }
-    await act(p, (r) => 'Presupuesto guardado · ' + eur2.format(num(((r && r.totales) || totalesPres(x)).total)) + '.');
-    const nuevo = (D().presupuestos || []).find((y) => String(y.codigo).toLowerCase() === String(x.codigo).toLowerCase());
-    if (nuevo) { abrirPres(nuevo.id); render(); }
-  }
 }, true);
 
 /* ---------- lectura de documentos con IA (/api/doc → n8n «R4 · Documentos IA») ---------- */

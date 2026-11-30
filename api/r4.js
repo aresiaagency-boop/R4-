@@ -12,8 +12,12 @@ export const ROLES = new Set(['direccion', 'tecnico', 'comercial', 'administraci
 const ESTADOS = new Set(['activo', 'bloqueado']);
 const ETAPAS = new Set(['nuevo', 'contactado', 'visita', 'presupuesto', 'aceptado', 'perdido']);
 const CONFIG_KEYS = new Set(['evolution_url', 'evolution_instancia', 'wa_destino_direccion', 'wa_campos', 'eco_activo', 'gmail_cuenta', 'plataforma_url',
-  'objetivo_beneficio', 'umbral_ci', 'coste_jornada_oficial', 'coste_jornada_peon', 'dias_nomina', 'correo_materiales', 'ventas_anuales_ref']);
-const CONFIG_NUM = new Set(['objetivo_beneficio', 'umbral_ci', 'coste_jornada_oficial', 'coste_jornada_peon', 'dias_nomina']);
+  'objetivo_beneficio', 'umbral_ci', 'coste_jornada_oficial', 'coste_jornada_peon', 'dias_nomina', 'correo_materiales', 'ventas_anuales_ref',
+  'presupuesto_ultimo', 'presupuesto_iva', 'presupuesto_gg', 'presupuesto_bi', 'presupuesto_validez', 'presupuesto_condiciones',
+  'empresa_nombre', 'empresa_cif', 'empresa_direccion', 'empresa_telefonos', 'empresa_email', 'empresa_web']);
+const CONFIG_NUM = new Set(['objetivo_beneficio', 'umbral_ci', 'coste_jornada_oficial', 'coste_jornada_peon', 'dias_nomina',
+  'presupuesto_iva', 'presupuesto_gg', 'presupuesto_bi', 'presupuesto_validez']);
+const CONFIG_LARGA = new Set(['presupuesto_condiciones']);
 const EXTR_KEYS = new Set(['nombre', 'empresa', 'email', 'telefono', 'servicio', 'urgencia', 'solicita', 'tipo_cliente', 'direccion_obra', 'municipio', 'titulo', 'resumen']);
 
 const pick = (obj, keys, max = 1000) => Object.fromEntries(Object.entries(obj && typeof obj === 'object' ? obj : {})
@@ -43,7 +47,15 @@ export function buildPayload(input) {
   }
   if (op === 'update_extraccion') p.extraccion = pick(input.extraccion, EXTR_KEYS, 2000);
   if (op === 'set_config') {
-    p.config = pick(input.config, CONFIG_KEYS, 500);
+    p.config = pick(input.config, CONFIG_KEYS, 4000);
+    for (const k of Object.keys(p.config)) if (!CONFIG_LARGA.has(k)) p.config[k] = p.config[k].slice(0, 500);
+    if (p.config.presupuesto_ultimo && !/^R4-\d{5,6}$/.test(p.config.presupuesto_ultimo.trim())) return { error: 'último presupuesto: formato R4-AANNN (p. ej. R4-26083)' };
+    const rango = { presupuesto_iva: [0, 30], presupuesto_gg: [0, 50], presupuesto_bi: [0, 50], presupuesto_validez: [1, 365] };
+    for (const [k, [a, b]] of Object.entries(rango)) {
+      if (!p.config[k]) continue; const n = Number(p.config[k].replace(',', '.'));
+      if (!(n >= a && n <= b) || (k === 'presupuesto_validez' && !Number.isInteger(n))) return { error: `${k} debe estar entre ${a} y ${b}` };
+    }
+    if (p.config.empresa_email && !/^[^@\s]{1,64}@[^@\s]{1,190}$/.test(p.config.empresa_email)) return { error: 'correo de la empresa no válido' };
     if (p.config.evolution_url && !/^https?:\/\/\S+$/.test(p.config.evolution_url)) return { error: 'URL de Evolution no válida' };
     if (p.config.plataforma_url && !/^https:\/\/\S+$/.test(p.config.plataforma_url)) return { error: 'URL de la plataforma no válida' };
     for (const k of CONFIG_NUM) if (p.config[k] && !/^\d{1,6}([.,]\d{1,2})?$/.test(p.config[k])) return { error: k + ' debe ser un número' };
@@ -76,6 +88,7 @@ export default async function handler(req, res) {
 
   // GET solo lee (summary): con SameSite=Lax una navegación GET desde otra web lleva la cookie
   const input = req.method === 'GET' ? { op: 'summary' } : await readBody(req);
+  if (input.__demasiado) return send(res, 413, { error: 'petición demasiado grande' });
   const { payload, error } = buildPayload(input);
   if (error) return send(res, 400, { error });
   payload.actor = actorDe(user);

@@ -160,4 +160,98 @@ SELECT r4_kpis_costes()->>'ci_mensual' AS ci_antes;
 SELECT r4_api(jsonb_build_object('op','coste_add','costes',(SELECT jsonb_agg(jsonb_build_object('tipo','indirecto','categoria','oficina','concepto','Alquiler oficina','importe','800','periodicidad','mensual','fecha',(date '2026-01-01' + (g || ' month')::interval)::date::text)) FROM generate_series(0, 11) g),'actor',jsonb_build_object('via','password')))->>'insertados' AS doce_meses;
 SELECT r4_kpis_costes()->>'ci_mensual' AS ci_despues;
 SELECT r4_api(jsonb_build_object('op','obra_set','id',(SELECT id FROM obras WHERE codigo='36'),'estado','facturada','actor',jsonb_build_object('email','sonia@r4.test','via','google')))->>'forbidden' AS secretaria_no_factura_obra;
+-- 11) Presupuestos v1.6: serie R4-AANNN, capítulos → partidas → mediciones, GG/BI/IVA, base de partidas por fuente, portal
+DO $t$
+DECLARE
+  yy  text := to_char(now() AT TIME ZONE 'Europe/Madrid', 'YY');
+  cli bigint := (SELECT id FROM clientes WHERE email = 'cliente@r4.test');
+  dir jsonb := jsonb_build_object('via', 'password');
+  com jsonb := jsonb_build_object('email', 'comercial@r4.test', 'via', 'google');
+  clie jsonb := jsonb_build_object('email', 'cliente@r4.test', 'via', 'google');
+  caps jsonb; r jsonb; pid bigint; pid2 bigint; t jsonb;
+BEGIN
+  UPDATE r4_config SET valor = 'R4-' || yy || '083' WHERE clave = 'presupuesto_ultimo';
+  ASSERT r4_siguiente_serie() = 'R4-' || yy || '084', 'serie tras el último emitido fuera: ' || r4_siguiente_serie();
+  caps := jsonb_build_array(
+    jsonb_build_object('numero', '1', 'titulo', 'ACTUACIONES EN SÓTANO', 'memoria', 'Memoria del capítulo', 'faltas', 'Residuos', 'lineas', '[]'::jsonb),
+    jsonb_build_object('numero', '1.2', 'titulo', 'REPARACIONES', 'lineas', jsonb_build_array(
+      jsonb_build_object('codigo', '1.2.1', 'descripcion', 'Reparación de viguetas', 'descripcion_larga', 'Saneado, pasivado y mortero', 'unidad', 'Ml',
+                         'cantidad', '10', 'precio', '50', 'material_pct', '30', 'jornadas_ud', '0.2',
+                         'mediciones', jsonb_build_array(jsonb_build_object('t', '1ª crujía', 'n', 2, 'l', 3.5, 'p', 7), jsonb_build_object('t', 'Incremento 10 %', 'n', 0.1, 'l', 30, 'p', 3, 'pct', 10))),
+      jsonb_build_object('codigo', '1.2.2', 'descripcion', 'Reducción de pintura', 'unidad', 'M²', 'cantidad', '-2', 'precio', '100'))),
+    jsonb_build_object('numero', '2', 'titulo', 'MEDIOS AUXILIARES', 'lineas', jsonb_build_array(
+      jsonb_build_object('codigo', '2.1', 'descripcion', 'Andamio', 'unidad', 'mes', 'cantidad', '3', 'precio', '30'))));
+  -- el comercial crea el presupuesto sin código: toma la serie y registra las partidas del arquitecto para ese cliente
+  r := r4_api(jsonb_build_object('op', 'presupuesto_set', 'titulo', 'Reparación de patologías · prueba', 'cliente_id', cli, 'cabecera', 'MEDICIONES Y PRESUPUESTO',
+        'autor', 'Arquitecta de prueba', 'gg_pct', '13', 'bi_pct', '6', 'iva_pct', '10', 'origen', 'xls', 'registrar_partidas', 'true', 'capitulos', caps, 'actor', com));
+  ASSERT r->>'ok' = 'true', 'presupuesto_set v1.6: ' || r::text;
+  ASSERT r->>'codigo' = 'R4-' || yy || '084', 'código de serie: ' || (r->>'codigo');
+  pid := (r->>'id')::bigint; t := r->'totales';
+  ASSERT (t->>'pem')::numeric = 390 AND (t->>'gg')::numeric = 50.70 AND (t->>'bi')::numeric = 23.40 AND (t->>'base')::numeric = 464.10
+     AND (t->>'iva')::numeric = 46.41 AND (t->>'total_con_iva')::numeric = 510.51 AND (t->>'total')::numeric = 464.10, 'totales: ' || t::text;
+  ASSERT r4_siguiente_serie() = 'R4-' || yy || '085', 'la serie avanza';
+  -- documento completo
+  r := r4_api(jsonb_build_object('op', 'presupuesto_get', 'id', pid, 'actor', com));
+  ASSERT jsonb_array_length(r->'presupuesto'->'capitulos') = 3, 'capítulos';
+  ASSERT r->'presupuesto'->'capitulos'->1->'lineas'->0->'mediciones'->1->>'pct' = '10', 'mediciones con porcentaje';
+  ASSERT r->'presupuesto'->'capitulos'->0->>'faltas' = 'Residuos', 'faltas internas visibles para el equipo';
+  ASSERT r->'presupuesto'->'empresa'->>'nombre' = 'R4 Rehabilitación de Estructuras', 'datos de empresa';
+  -- base «proyecto» del cliente: 3 partidas enlazadas; volver a guardar no duplica
+  ASSERT (SELECT count(*) FROM partidas WHERE fuente = 'proyecto' AND fuente_ref = 'R4-' || yy || '084' AND cliente_id = cli) = 3, 'partidas de proyecto';
+  ASSERT (SELECT count(*) FROM presupuesto_lineas WHERE presupuesto_id = pid AND partida_id IS NULL) = 0, 'líneas enlazadas a su partida';
+  r := r4_api(jsonb_build_object('op', 'presupuesto_set', 'id', pid, 'registrar_partidas', 'true', 'capitulos', caps, 'actor', com));
+  ASSERT (SELECT count(*) FROM partidas WHERE fuente = 'proyecto' AND fuente_ref = 'R4-' || yy || '084') = 3, 'sin duplicados al regrabar';
+  -- precio negativo: rechazado sin romper nada; cantidad negativa (reducción): admitida
+  r := r4_api(jsonb_build_object('op', 'presupuesto_set', 'id', pid, 'capitulos', jsonb_build_array(jsonb_build_object('numero', '1', 'lineas',
+        jsonb_build_array(jsonb_build_object('descripcion', 'x', 'cantidad', '1', 'precio', '-5')))), 'actor', com));
+  ASSERT r->>'ok' = 'false' AND (SELECT count(*) FROM presupuesto_lineas WHERE presupuesto_id = pid) = 3, 'precio negativo: ' || r::text;
+  -- libro de la construcción por año (el comercial no puede; Dirección sí); edición nueva desactiva la anterior
+  ASSERT r4_api(jsonb_build_object('op', 'partidas_importar', 'fuente', 'libro', 'anio', '2026', 'partidas', '[]'::jsonb, 'actor', com))->>'forbidden' = 'true', 'comercial no importa libro';
+  r := r4_api(jsonb_build_object('op', 'partidas_importar', 'fuente', 'libro', 'anio', '2026', 'fuente_ref', 'Libro de precios 2026', 'actor', dir, 'partidas', jsonb_build_array(
+        jsonb_build_object('codigo', 'EHA010', 'descripcion', 'Reparación de hormigón armado en viga', 'unidad', 'm²', 'precio', '85.40'),
+        jsonb_build_object('codigo', 'EHA010', 'descripcion', 'Duplicada en el mismo archivo', 'unidad', 'm²', 'precio', '1'),
+        jsonb_build_object('codigo', 'AND010', 'descripcion', 'Andamio tubular', 'unidad', 'm²', 'precio', '7.10'))));
+  ASSERT (r->>'nuevas')::int = 2, 'libro 2026: ' || r::text;
+  r := r4_api(jsonb_build_object('op', 'partidas_importar', 'fuente', 'libro', 'anio', '2027', 'fuente_ref', 'Libro de precios 2027', 'desactivar_anteriores', 'true', 'actor', dir,
+        'partidas', jsonb_build_array(jsonb_build_object('codigo', 'EHA010', 'descripcion', 'Reparación de hormigón armado en viga', 'unidad', 'm²', 'precio', '88.00'))));
+  ASSERT (r->>'nuevas')::int = 1 AND (SELECT count(*) FROM partidas WHERE fuente = 'libro' AND anio = 2026 AND activo) = 0, 'libro 2027 sustituye a 2026';
+  r := r4_api(jsonb_build_object('op', 'partidas_buscar', 'q', 'reparacion hormigon', 'fuente', 'libro', 'actor', com));
+  ASSERT jsonb_array_length(r->'partidas') = 1 AND r->'partidas'->0->>'anio' = '2027', 'búsqueda sin tildes, solo edición activa: ' || r::text;
+  ASSERT jsonb_array_length(r4_api(jsonb_build_object('op', 'partidas_buscar', 'q', '%', 'actor', com))->'partidas') = 0, 'comodín escapado';
+  -- base R4 propia: alta por técnico/Dirección
+  r := r4_api(jsonb_build_object('op', 'partida_set', 'codigo', 'R4-VP-01', 'descripcion', 'Reparación de viga plana', 'descripcion_larga', 'Texto largo', 'unidad', 'ml', 'precio', '120', 'actor', dir));
+  ASSERT (SELECT fuente FROM partidas WHERE id = (r->>'id')::bigint) = 'r4', 'partida R4';
+  ASSERT (SELECT count(*) FROM jsonb_array_elements(r4_api(jsonb_build_object('op', 'summary', 'actor', com))->'data'->'partidas') e WHERE e->>'fuente' <> 'r4') = 0, 'summary: solo base R4';
+  ASSERT NOT (r4_api(jsonb_build_object('op', 'summary', 'actor', com))->'data'->'presupuestos'->0 ? 'lineas'), 'summary sin líneas';
+  -- ATLAS / compatibilidad: líneas sueltas van al capítulo 1
+  r := r4_api(jsonb_build_object('op', 'presupuesto_set', 'titulo', 'Por WhatsApp', 'origen', 'atlas', 'lineas', jsonb_build_array(jsonb_build_object('descripcion', 'Mecanoviga', 'cantidad', '2', 'precio', '100')), 'actor', dir));
+  pid2 := (r->>'id')::bigint;
+  ASSERT r->>'codigo' = 'R4-' || yy || '085' AND (SELECT count(*) FROM presupuesto_capitulos WHERE presupuesto_id = pid2) = 1, 'líneas sueltas: ' || r::text;
+  -- portal: el cliente no ve borradores; enviado sí, sin datos internos; nunca el de otro cliente
+  ASSERT r4_api(jsonb_build_object('op', 'presupuesto_get', 'id', pid, 'actor', clie))->>'ok' = 'false', 'borrador oculto al cliente';
+  PERFORM r4_api(jsonb_build_object('op', 'presupuesto_estado', 'id', pid, 'estado', 'enviado', 'actor', com));
+  r := r4_api(jsonb_build_object('op', 'presupuesto_get', 'id', pid, 'actor', clie));
+  ASSERT r->>'ok' = 'true', 'cliente ve su presupuesto enviado';
+  ASSERT NOT (r->'presupuesto'->'capitulos'->1->'lineas'->0 ? 'material_pct') AND NOT (r->'presupuesto' ? 'notas')
+     AND r->'presupuesto'->'capitulos'->0->'faltas' = 'null'::jsonb AND NOT (r->'presupuesto'->'totales' ? 'jornadas'), 'portal sin datos internos: ' || r::text;
+  ASSERT r4_api(jsonb_build_object('op', 'presupuesto_get', 'id', pid2, 'actor', clie))->>'ok' = 'false', 'presupuesto de otro cliente';
+  ASSERT (r4_api(jsonb_build_object('op', 'summary', 'actor', clie))->'data'->'portal'->'presupuestos'->0->>'total_con_iva')::numeric = 510.51, 'portal con IVA';
+  -- aceptado → la obra hereda el código de serie y el importe sin IVA
+  r := r4_api(jsonb_build_object('op', 'presupuesto_estado', 'id', pid, 'estado', 'aceptado', 'actor', dir));
+  ASSERT (SELECT codigo FROM obras WHERE id = (r->>'obra_id')::bigint) = 'R4-' || yy || '084', 'obra con código de serie';
+  ASSERT (SELECT importe FROM obra_presupuestos WHERE obra_id = (r->>'obra_id')::bigint) = 464.10, 'importe de obra sin IVA';
+  -- revisión del Verifier: serie > 999, nº repetido legible, quitar el cliente, libro reimportado con otro nombre
+  UPDATE r4_config SET valor = 'R4-' || yy || '999' WHERE clave = 'presupuesto_ultimo';
+  ASSERT r4_siguiente_serie() = 'R4-' || yy || '1000', 'serie tras 999: ' || r4_siguiente_serie();
+  r := r4_api(jsonb_build_object('op', 'presupuesto_set', 'codigo', 'R4-' || yy || '084', 'titulo', 'Repetido', 'actor', com));
+  ASSERT r->>'ok' = 'false' AND r->>'error' LIKE 'ya existe un presupuesto con el nº%', 'nº repetido: ' || r::text;
+  r := r4_api(jsonb_build_object('op', 'presupuesto_set', 'id', pid2, 'cliente_id', cli, 'actor', dir));
+  r := r4_api(jsonb_build_object('op', 'presupuesto_set', 'id', pid2, 'cliente_id', '', 'actor', dir));
+  ASSERT (SELECT cliente_id FROM presupuestos WHERE id = pid2) IS NULL, 'quitar el cliente';
+  r := r4_api(jsonb_build_object('op', 'partidas_importar', 'fuente', 'libro', 'anio', '2027', 'fuente_ref', 'Libro 2027 (2ª carga)', 'actor', dir,
+        'partidas', jsonb_build_array(jsonb_build_object('codigo', 'EHA010', 'descripcion', 'Reparación de hormigón armado en viga', 'unidad', 'm²', 'precio', '90.00'))));
+  ASSERT (r->>'actualizadas')::int = 1 AND (SELECT count(*) FROM partidas WHERE fuente = 'libro' AND anio = 2027 AND codigo = 'EHA010') = 1, 'libro sin duplicar: ' || r::text;
+  ASSERT r4_api(jsonb_build_object('op', 'partida_set', 'codigo', 'R4-VP-01', 'descripcion', 'Otra', 'actor', dir))->>'error' LIKE 'ya existe la partida%', 'partida R4 repetida';
+  RAISE NOTICE 'Presupuestos v1.6: OK';
+END $t$;
 ROLLBACK;

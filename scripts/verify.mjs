@@ -77,10 +77,38 @@ check('demo cliente: portal sin barra de secciones', await page.locator('.side')
 await page.click('[data-cli-conforme]'); await page.click('[data-cli-conforme]'); await page.waitForTimeout(200);
 check('demo cliente: da su conformidad (dos toques)', /Conforme · pendiente de factura/.test(await page.textContent('#view')));
 await page.waitForTimeout(650); await page.screenshot({ path: `${OUT}/demo-portal-cliente.png`, fullPage: true });
+await page.click('[data-p-doc]'); await page.waitForSelector('#r4-doc .hoja');
+check('demo cliente: ve su presupuesto en formato R4 sin notas internas', /R4-26084/.test(await page.textContent('#r4-doc')) && await page.locator('[data-pdoc-opt="faltas"]').count() === 0 && !/Falta por incluir/.test(await page.textContent('#r4-doc .hoja')));
+await page.waitForTimeout(400); await page.screenshot({ path: `${OUT}/demo-portal-cliente-presupuesto.png` });
+await page.click('[data-pdoc-close]');
 await page.setViewportSize({ width: 390, height: 844 });
 await page.waitForTimeout(650); await page.screenshot({ path: `${OUT}/demo-portal-cliente-movil.png`, fullPage: true });
 await page.setViewportSize({ width: 1440, height: 900 });
 await page.click('#exit-btn'); await page.waitForSelector('#portal:not([hidden])'); await page.click('#portal-demo');
+// v1.6 · demostración: BC3 de Presto/Arquímedes → presupuesto; base R4 y libro
+await page.goto(`${URL0}/#presupuestos`, { waitUntil: 'networkidle' });
+await page.click('[data-p-tab="importar"]'); await page.setInputFiles('#p-imp-med-file', 'tests/fixtures/ejemplo.bc3');
+await page.waitForSelector('#p-imp-med-form');
+check('demo: BC3 leído (850): 3 capítulos y 3 partidas', /Capítulos\s*3/.test(await page.textContent('.pp-kpis')) && /Partidas\s*3/.test(await page.textContent('.pp-kpis')) && /REPARACIÓN DE PILARES/.test(await page.inputValue('#p-imp-med-form [name="titulo"]')));
+await page.click('#p-imp-med-form button[type="submit"]'); await page.waitForSelector('.pp-cap');
+check('demo: presupuesto BC3 con PEM 8.025,00 €', /8\.?025,00/.test(await page.textContent('#pt-pem')), await page.textContent('#pt-pem'));
+await page.click('[data-p-tab="lista"]'); await page.click('[data-p-sel="1"]'); await page.waitForSelector('[data-p-lin-det="1.0"]'); await page.click('[data-p-lin-det="1.0"]');
+await page.fill('[data-pm="1.0.0"][data-k="l"]', '4');
+check('demo: la fila de % se recalcula sobre la suma anterior (21,2 → 2,12 → 23,32)', (await page.inputValue('[data-pm="1.0.3"][data-k="l"]')) === '21,2' && /2,12/.test(await page.textContent('#pm-p-1-0-3')) && (await page.inputValue('#pl-cant-1-0')) === '23,32',
+  [await page.inputValue('[data-pm="1.0.3"][data-k="l"]'), await page.textContent('#pm-p-1-0-3'), await page.inputValue('#pl-cant-1-0')].join(' · '));
+await page.click('#nav [data-id="mi-jornada"]').catch(() => page.goto(`${URL0}/#mi-jornada`)); await page.waitForTimeout(300);
+await page.click('[data-go-pres="nuevo"]'); await page.waitForTimeout(400);
+check('demo: con cambios sin guardar, «Nuevo presupuesto» pregunta antes', await page.locator('.pp-pend').count() === 1);
+await page.click('[data-p-descartar]'); await page.waitForTimeout(300);
+await page.click('[data-p-tab="base"]'); await page.waitForTimeout(200);
+check('demo: base R4 con partidas propias', await page.locator('.pp-base tbody tr').count() >= 10);
+await page.waitForTimeout(650); await page.screenshot({ path: `${OUT}/demo-base-r4.png`, fullPage: true });
+await page.click('[data-p-fuente="libro"]'); await page.waitForTimeout(300);
+await page.waitForTimeout(650); await page.screenshot({ path: `${OUT}/demo-base-libro.png`, fullPage: true });
+await page.setViewportSize({ width: 390, height: 844 }); await page.click('[data-p-tab="lista"]'); await page.waitForTimeout(300);
+check('demo móvil: sin desplazamiento horizontal en el editor', await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), String(await page.evaluate(() => document.documentElement.scrollWidth)));
+await page.waitForTimeout(650); await page.screenshot({ path: `${OUT}/demo-presupuesto-movil.png`, fullPage: true });
+await page.setViewportSize({ width: 1440, height: 900 });
 
 // 2) Modo en vivo · login con Google y control de Dirección
 if (MOCK_G && DIR) {
@@ -161,17 +189,44 @@ if (MOCK_G && DIR) {
   await page.click('#mov-form button[type="submit"]'); await page.waitForTimeout(800);
   check('Almacén: salida de material a la obra', new RegExp(cod).test(await page.textContent('#view')));
   await page.waitForTimeout(650); await page.screenshot({ path: `${OUT}/live-almacen.png`, fullPage: true });
-  // Presupuesto estándar → aceptar → obra
+  // v1.6 · Presupuesto R4: serie R4-AANNN, partida de la base, cantidad 3x3,20, ajuste → guardar → aceptar → obra
   await page.goto(`${URL0}/#presupuestos`, { waitUntil: 'networkidle' }); await enVivo(page);
-  await page.click('[data-go-pres="nuevo"]'); const codP = 'P' + String(Date.now()).slice(-5);
-  await page.fill('#pr-cod', codP); await page.fill('#pr-tit', 'Mecanovigas verificación');
-  await page.selectOption('#pr-add', { index: 0 }); await page.click('[data-l-add]');
-  await page.fill('[data-l="0"][data-k="cantidad_txt"]', '3x3,20'); await page.fill('[data-l="0"][data-k="precio"]', '95'); await page.fill('#pr-aj', '20');
-  check('Presupuesto: 3x3,20 × 95 € +20 % = 1.094,40 €', /1\.?094,40/.test(await page.textContent('#pres-tot')), await page.textContent('#pres-tot'));
-  await page.click('#pres-form button[type="submit"]'); await page.waitForSelector('[data-pres-estado="aceptado"]', { timeout: 15000 });
+  await page.click('[data-p-nuevo]'); await page.waitForSelector('#pp-titulo');
+  check('Presupuesto nuevo propone la serie R4-AANNN', /^R4-\d{5}$/.test(await page.inputValue('#pp-codigo')), await page.inputValue('#pp-codigo'));
+  await page.fill('#pp-titulo', 'Mecanovigas verificación');
+  await page.click('[data-p-buscar="0"]'); await page.fill('#pp-bq', 'mecanoviga');
+  await page.waitForSelector('[data-p-pick]', { timeout: 15000 }); await page.click('[data-p-pick] >> nth=0');
+  await page.fill('#pl-cant-0-0', '3x3,20'); await page.fill('[data-pl="0.0"][data-k="precio"]', '95'); await page.fill('[data-pd="ajuste_pct"]', '20');
+  check('Presupuesto: 3x3,20 × 95 € +20 % = base 1.094,40 €', /1\.?094,40/.test(await page.textContent('#pt-base')), await page.textContent('#pt-base'));
+  check('Presupuesto: IVA 21 % y total en letras', /1\.?324,22/.test(await page.textContent('#pt-total')) && /MIL TRESCIENTOS VEINTICUATRO EUROS CON VEINTIDÓS CÉNTIMOS/.test(await page.textContent('#pt-letras')), await page.textContent('#pt-letras'));
+  await page.click('.pp-barra [data-p-guardar]'); await page.waitForSelector('[data-p-estado="aceptado"]', { timeout: 15000 });
+  const serieP = (await page.textContent('.pp-b-serie')).trim();
+  check('Presupuesto guardado con su nº de serie', /^R4-\d{5}$/.test(serieP), serieP);
   await page.waitForTimeout(650); await page.screenshot({ path: `${OUT}/live-presupuesto.png`, fullPage: true });
-  await page.click('[data-pres-estado="aceptado"]'); await page.waitForSelector(`[data-go-obra]`, { timeout: 15000 });
-  check('Presupuesto aceptado → obra abierta', /Aceptado/.test(await page.textContent('#view')));
+  await page.click('[data-p-estado="aceptado"]'); await page.waitForSelector(`[data-go-obra]`, { timeout: 15000 });
+  check('Presupuesto aceptado → obra abierta con el mismo nº', /Aceptado/.test(await page.textContent('#view')) && new RegExp('Ver obra ' + serieP).test(await page.textContent('#view')));
+  // Mediciones del arquitecto (Excel con el formato de R4) → presupuesto con capítulos, partidas y mediciones
+  await page.click('[data-p-tab="importar"]'); await page.setInputFiles('#p-imp-med-file', 'tests/fixtures/mediciones_ejemplo.xls');
+  await page.waitForSelector('#p-imp-med-form', { timeout: 15000 });
+  check('Importar Excel de mediciones: 3 capítulos y 5 partidas', /Capítulos\s*3/.test(await page.textContent('.pp-kpis')) && /Partidas\s*5/.test(await page.textContent('.pp-kpis')), (await page.textContent('.pp-kpis')).replace(/\s+/g, ' '));
+  await page.waitForTimeout(650); await page.screenshot({ path: `${OUT}/live-importar-mediciones.png`, fullPage: true });
+  await page.click('#p-imp-med-form button[type="submit"]'); await page.waitForSelector('.pp-cap', { timeout: 15000 });
+  check('Presupuesto desde mediciones: PEM 3.908,62 €', /3\.?908,62/.test(await page.textContent('#pt-pem')), await page.textContent('#pt-pem'));
+  await page.click('[data-p-lin-det="1.0"]'); await page.waitForSelector('.pp-med');
+  check('Mediciones con % de incremento', await page.locator('.pp-pct').count() === 1);
+  await page.waitForTimeout(650); await page.screenshot({ path: `${OUT}/live-presupuesto-mediciones.png`, fullPage: true });
+  await page.click('.pp-barra [data-p-doc]'); await page.waitForSelector('#r4-doc .hoja');
+  const docTxt = await page.textContent('#r4-doc .hoja');
+  check('Documento R4: logo, serie, resumen de capítulos y total en letras', /RESUMEN DE CAPÍTULOS/.test(docTxt) && /CUATRO MIL SETECIENTOS VEINTINUEVE EUROS CON CUARENTA Y TRES CÉNTIMOS/.test(docTxt) && await page.evaluate(() => { const i = document.querySelector('#r4-doc .d-cab img'); return i.complete && i.naturalWidth > 0; }));
+  await page.waitForTimeout(400); await page.screenshot({ path: `${OUT}/live-documento-r4.png` });
+  await page.emulateMedia({ media: 'print' }); await page.pdf({ path: `${OUT}/live-documento-r4.pdf`, format: 'A4', printBackground: true, preferCSSPageSize: true }); await page.emulateMedia({ media: 'screen' });
+  await page.click('[data-pdoc-close]');
+  // Libro de precios de la construcción (edición anual) → base de partidas
+  await page.click('[data-p-tab="importar"]'); await page.setInputFiles('#p-imp-lib-file', 'tests/fixtures/libro_ejemplo.xlsx');
+  await page.waitForSelector('[data-p-imp-lib-ok]'); await page.fill('#p-lib-anio', '2027'); await page.click('[data-p-imp-lib-ok]');
+  await page.waitForSelector('[data-p-ref="2027"]', { timeout: 15000 }); await page.waitForFunction(() => /EHR010/.test((document.getElementById('pp-base-res') || {}).textContent || ''), null, { timeout: 15000 });
+  check('Libro de la construcción 2027 importado y consultable', true);
+  await page.waitForTimeout(650); await page.screenshot({ path: `${OUT}/live-base-libro.png`, fullPage: true });
   await page.goto(`${URL0}/#planning`, { waitUntil: 'networkidle' }); await enVivo(page);
   check('Planning: barras de obras', await page.locator('.gantt .gb').count() >= 2, String(await page.locator('.gantt .gb').count()));
   await page.waitForTimeout(650); await page.screenshot({ path: `${OUT}/live-planning.png`, fullPage: true });

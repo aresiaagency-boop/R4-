@@ -7,9 +7,10 @@ import { spawnSync } from 'node:child_process';
 
 const KEY = process.env.R4_API_KEY || '';
 const PORT = Number(process.env.MOCK_PORT || 5679);
-const sql = (fn, payload) => {
-  const r = spawnSync('psql', ['-X', '-q', '-At', '-v', 'ON_ERROR_STOP=1', '-v', `p=${JSON.stringify(payload)}`], {
-    input: `SELECT ${fn}(:'p'::jsonb);\n`, encoding: 'utf8', env: process.env
+const sql = (fn, payload) => {   // el JSON va por stdin (un presupuesto grande no cabe como argumento)
+  const json = JSON.stringify(payload); let tag; do { tag = 'j' + Math.random().toString(36).slice(2, 10); } while (json.includes('$' + tag + '$'));
+  const r = spawnSync('psql', ['-X', '-q', '-At', '-v', 'ON_ERROR_STOP=1'], {
+    input: `SELECT ${fn}($${tag}$${json}$${tag}$::jsonb);\n`, encoding: 'utf8', env: process.env, maxBuffer: 64 * 1024 * 1024
   });
   if (r.status !== 0) throw new Error(r.stderr);
   return JSON.parse(r.stdout.trim());

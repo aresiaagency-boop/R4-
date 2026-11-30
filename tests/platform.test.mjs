@@ -266,3 +266,62 @@ test('n8n: con responseMode=responseNode, cada webhook llega a un «Respond to W
     }
   }
 });
+
+// v1.6 · Presupuestos R4: lectores de Excel/BC3 (public/xls.js) y validación de capítulos y mediciones
+await import('../public/xls.js');
+const X = globalThis.R4XLS;
+const fx = (n) => new Uint8Array(readFileSync(new URL('./fixtures/' + n, import.meta.url)));
+
+test('Mediciones R4: el .xls (BIFF8) y el .xlsx dan el mismo presupuesto', async () => {
+  const a = X.mediciones(X.leerXLS(fx('mediciones_ejemplo.xls')));
+  const b = X.mediciones(await X.leerXLSX(fx('mediciones_ejemplo.xlsx')));
+  assert.deepEqual(a, b);
+  assert.equal(a.cabecera, 'MEDICIONES PARA REPARACIÓN DE FORJADO');
+  assert.deepEqual(a.capitulos.map((c) => [c.numero, c.titulo, c.partidas.length]), [['1', 'REPARACIÓN DE FORJADO DE GARAJE', 0], ['1.1', 'ACTUACIÓN EN VIGUETAS', 3], ['2', 'MEDIOS AUXILIARES Y REDUCCIONES', 2]]);
+  assert.equal(a.capitulos[0].faltas, 'Residuos\nAndamios', 'notas «FALTA:»');
+  assert.match(a.capitulos[0].memoria, /corrosión de armaduras/);
+  const [p1, p2] = a.capitulos[1].partidas;
+  assert.equal(p1.cantidad, 22.22); assert.equal(p1.precio, 85); assert.equal(p1.mediciones.length, 4);
+  assert.deepEqual(p1.mediciones[3], { t: 'Previsión de incremento al sanear: 10%', n: 0.1, l: 20.2, p: 2.02, pct: 10 });
+  assert.match(p1.descripcion_larga, /^Saneado del hormigón/);
+  assert.equal(p2.mediciones[0].pct, 30);
+  const red = a.capitulos[2].partidas[1];
+  assert.equal(red.cantidad, -1, 'reducción: cantidad negativa sin «Med Total»');
+  // el «RESUMEN DE PRESUPUESTO» de cada capítulo y el «RESUMEN DE CAPÍTULOS» final no crean partidas
+  assert.equal(a.capitulos.flatMap((c) => c.partidas).length, 5);
+});
+
+test('BC3 (FIEBDC-3, juego 850): presupuesto con capítulos y lista de partidas para el libro', () => {
+  const r = X.bc3(X.textoBC3(fx('ejemplo.bc3')));
+  assert.equal(r.obra, 'REPARACIÓN DE PILARES · EDIFICIO EJEMPLO');
+  assert.deepEqual(r.capitulos.map((c) => [c.numero, c.titulo, c.partidas.map((p) => [p.codigo, p.cantidad, p.precio])]),
+    [['1', 'DEMOLICIONES Y SANEADOS', [['D01', 42, 12.5]]], ['2', 'REPARACIÓN ESTRUCTURAL', [['E02', 20, 85]]], ['2.1', 'PILARES', [['E01', 4, 1450]]]]);
+  assert.deepEqual(r.capitulos[0].partidas[0].mediciones.map((m) => m.p), [36, 6]);
+  assert.match(r.capitulos[2].partidas[0].descripcion_larga, /^Encamisado metálico/);
+  assert.deepEqual(r.partidas.map((p) => p.codigo).sort(), ['D01', 'E01', 'E02'], 'mano de obra y materiales (descompuestos) no son partidas');
+});
+
+test('Libro de precios desde Excel: cabecera Código/Descripción/Ud/Precio', async () => {
+  const l = X.libro(await X.leerXLSX(fx('libro_ejemplo.xlsx')));
+  assert.deepEqual(l.map((p) => [p.codigo, p.unidad, p.precio]), [['EHR010', 'm²', 64.35], ['EAV020', 'm', 98.1], ['AND010', 'm²', 7.2]]);
+  const pegado = X.libro(X.pegado('Código\tDescripción\tUd\tPrecio\nX1\tPartida pegada\tml\t1.234,50'));
+  assert.deepEqual(pegado, [{ codigo: 'X1', descripcion: 'Partida pegada', unidad: 'ml', precio: 1234.5, descripcion_larga: '' }]);
+});
+
+test('Presupuestos v1.6: validación de capítulos, mediciones, partidas importadas y configuración', () => {
+  const p = buildPayload({ op: 'presupuesto_set', titulo: 'Reparación', iva_pct: '10', gg_pct: '13', registrar_partidas: true, origen: 'xls',
+    capitulos: [{ numero: '1.2', titulo: 'SÓTANO', lineas: [{ codigo: '1.2.1', descripcion: 'Viguetas', cantidad: '-3,5', precio: '85', mediciones: [{ t: '1ª crujía', n: '2', l: 3.5 }, { pct: 10, n: 0.1, l: 7 }] }] }] }).payload;
+  assert.equal(p.codigo, undefined, 'sin código: la BD asigna la serie R4-AANNN');
+  assert.equal(p.capitulos[0].lineas[0].cantidad, '-3.5');
+  assert.deepEqual(p.capitulos[0].lineas[0].mediciones, [{ t: '1ª crujía', n: 2, l: 3.5 }, { n: 0.1, l: 7, pct: 10 }]);
+  assert.ok(buildPayload({ op: 'presupuesto_set', titulo: 'x', capitulos: [{ lineas: [{ descripcion: 'x', precio: '-1' }] }] }).error, 'precio negativo');
+  assert.ok(buildPayload({ op: 'presupuesto_set', titulo: 'x', iva_pct: '50' }).error, 'IVA fuera de rango');
+  assert.ok(buildPayload({ op: 'presupuesto_set', titulo: 'x', capitulos: Array.from({ length: 6 }, () => ({ lineas: Array.from({ length: 300 }, () => ({ descripcion: 'x' })) })) }).error, 'tope de 1.500 partidas');
+  assert.ok(buildPayload({ op: 'partidas_importar', fuente: 'libro', partidas: [{ codigo: 'A', descripcion: 'b' }] }).error, 'libro sin año');
+  assert.ok(buildPayload({ op: 'partidas_importar', fuente: 'otra', anio: 2027, partidas: [{ codigo: 'A', descripcion: 'b' }] }).error);
+  assert.equal(buildPayload({ op: 'partidas_importar', fuente: 'libro', anio: 2027, partidas: [{ codigo: 'A', descripcion: 'b', precio: '1.234,5' }] }).payload.partidas[0].precio, '1234.5');
+  assert.deepEqual(buildPayload({ op: 'presupuesto_get', id: 5 }).payload, { op: 'presupuesto_get', id: '5' });
+  assert.ok(buildPayload({ op: 'set_config', config: { presupuesto_ultimo: '26083' } }).error, 'serie R4-AANNN');
+  const c = buildPayload({ op: 'set_config', config: { presupuesto_ultimo: 'R4-26083', presupuesto_condiciones: 'x'.repeat(3000), empresa_nombre: 'y'.repeat(900) } }).payload.config;
+  assert.equal(c.presupuesto_condiciones.length, 3000); assert.equal(c.empresa_nombre.length, 500);
+});

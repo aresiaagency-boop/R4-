@@ -22,7 +22,7 @@ const sections = [
   {id:'mi-jornada', code:'01', name:'Mi jornada', sub:'Tareas de hoy según tu rol'},
   {id:'crm', code:'02', name:'CRM', sub:'Clientes, inmuebles y oportunidades'},
   {id:'bandeja', code:'03', name:'Bandeja', sub:'WhatsApp y Gmail'},
-  {id:'presupuestos', code:'04', name:'Presupuestos', sub:'Partidas estándar y ajustes'},
+  {id:'presupuestos', code:'04', name:'Presupuestos', sub:'Serie R4 · partidas · mediciones'},
   {id:'obras', code:'05', name:'Obras', sub:'Cuadrilla, partes y certificaciones'},
   {id:'planning', code:'06', name:'Planning', sub:'Cuadrillas por obra (Gantt)'},
   {id:'costes', code:'07', name:'Costes', sub:'Directos, indirectos y beneficio real'},
@@ -975,8 +975,8 @@ function updateChrome(){
   const u = live.user || {};
   document.getElementById('who').textContent = live.authed ? ((u.via === 'password' ? 'Dirección (emergencia)' : (u.nombre || u.email || '')) + ' · ' + rolNom(rolActual())) : (live.demoRol ? 'Demostración · ' + rolNom(live.demoRol) : 'Invitado');
   document.getElementById('foot').textContent = isLive()
-    ? 'Plataforma R4 v1.5 · Holocontrol · Equipo y Clientes. Datos reales de Postgres: CRM, Bandeja, Presupuestos, Obras, Planning, Costes, Almacén y certificaciones. Finanzas y el envío a la AEAT siguen de ejemplo hasta su fase.'
-    : 'Plataforma R4 v1.5 · Holocontrol en modo demostración: clientes, obras, personas e importes son de ejemplo. Los datos reales se ven al entrar con Google.';
+    ? 'Plataforma R4 v1.6 · Holocontrol · Presupuestos R4. Datos reales de Postgres: CRM, Bandeja, Presupuestos, Obras, Planning, Costes, Almacén y certificaciones. Finanzas y el envío a la AEAT siguen de ejemplo hasta su fase.'
+    : 'Plataforma R4 v1.6 · Holocontrol en modo demostración: clientes, obras, personas e importes son de ejemplo. Los datos reales se ven al entrar con Google.';
 }
 function render(){
   const sec = currentSection();
