@@ -975,8 +975,8 @@ function updateChrome(){
   const u = live.user || {};
   document.getElementById('who').textContent = live.authed ? ((u.via === 'password' ? 'Dirección (emergencia)' : (u.nombre || u.email || '')) + ' · ' + rolNom(rolActual())) : (live.demoRol ? 'Demostración · ' + rolNom(live.demoRol) : 'Invitado');
   document.getElementById('foot').textContent = isLive()
-    ? 'Plataforma R4 v1.6 · Holocontrol · Presupuestos R4. Datos reales de Postgres: CRM, Bandeja, Presupuestos, Obras, Planning, Costes, Almacén y certificaciones. Finanzas y el envío a la AEAT siguen de ejemplo hasta su fase.'
-    : 'Plataforma R4 v1.6 · Holocontrol en modo demostración: clientes, obras, personas e importes son de ejemplo. Los datos reales se ven al entrar con Google.';
+    ? 'Plataforma R4 v1.8 · Holocontrol · Presupuestos R4, libro de precios y mediciones BC3/PDF. Datos reales de Postgres: CRM, Bandeja, Presupuestos, Obras, Planning, Costes, Almacén y certificaciones. Finanzas y el envío a la AEAT siguen de ejemplo hasta su fase.'
+    : 'Plataforma R4 v1.8 · Holocontrol en modo demostración: clientes, obras, personas e importes son de ejemplo. Los datos reales se ven al entrar con Google.';
 }
 function render(){
   const sec = currentSection();

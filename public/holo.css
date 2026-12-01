@@ -553,6 +553,11 @@ button.link { background: none; border: 0; padding: 0; color: var(--cian); font:
 .pp-fuentes-ayuda { margin: 0; padding: 0; list-style: none; display: grid; gap: 10px; font-size: 13px; line-height: 1.45; }
 .pp-imp textarea { width: 100%; margin-top: 8px; font: 12.5px var(--mono); }
 .pp-file { gap: 10px; flex-wrap: wrap; align-items: center; }
+.pp-file input[type=file] { max-width: 100%; min-width: 0; }
+.pp-conv { gap: 6px; flex-wrap: wrap; align-items: center; margin: 10px 0 2px; }
+.pp-presto { display: block; }
+.pp-presto .pp-pasos { margin: 8px 0 10px 1.2em; padding: 0; line-height: 1.5; }
+.pp-presto textarea { width: 100%; font: inherit; font-size: 13px; }
 .pp-kpis { margin: 14px 0 10px; }
 .pp-impform { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line); }
 .pp-dest { margin-bottom: 10px; }
@@ -653,3 +658,41 @@ html .hoja tbody tr:hover td { background: transparent; }
   body.con-doc .hoja .d-pie { display: none; }
   .hoja .d-cap h2, .hoja .d-captot, .hoja .d-resumen h2, .hoja .d-cond h2, .hoja .d-tot tr.total th, .hoja .d-tot tr.total td, .hoja .d-datos, .hoja .d-cap.n2 h2 { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
 }
+
+/* ---------- v1.7 · Libro de precios: capítulos y desglose del precio ---------- */
+.pp-caps { display: flex; flex-wrap: wrap; gap: 6px; padding: 14px 16px 6px; }
+.pp-capb, .pp-subb { display: inline-flex; align-items: center; gap: 8px; padding: 6px 10px; border-radius: 9px; border: 1px solid var(--line); background: rgba(9, 42, 80, .45); color: var(--fg); font: 600 12px var(--font); letter-spacing: .02em; cursor: pointer; text-align: left; }
+.pp-capb b, .pp-subb b { font: 700 11px var(--mono); color: var(--fg-2); }
+.pp-capb.on, .pp-subb.on { border-color: var(--plasma); box-shadow: 0 0 0 1px rgba(0, 255, 127, .35); }
+.pp-capb.on b, .pp-subb.on b { color: var(--plasma); }
+.pp-subs { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 16px; margin: 4px 16px 0; border-top: 1px dashed rgba(64, 180, 255, .25); }
+.pp-subb { font-weight: 500; background: rgba(79, 216, 255, .06); }
+.pp-nota { margin: 6px 16px 14px; }
+.pp-res-d { margin-top: 4px; font-size: 12px; color: var(--fg-2); }
+.pp-res-d summary { cursor: pointer; color: var(--cian); font-family: var(--mono); font-size: 11.5px; }
+.pp-res-d[open] summary { margin-bottom: 6px; }
+.pp-comp { width: 100%; font-size: 12px; }
+.pp-comp td { padding: 5px 8px !important; }
+.pp-comp tr.t-mo td:first-child { box-shadow: inset 3px 0 0 var(--cian); }
+.pp-comp tr.t-mat td:first-child { box-shadow: inset 3px 0 0 var(--plasma); }
+.pp-comp tr.t-maq td:first-child { box-shadow: inset 3px 0 0 var(--warn); }
+.pp-comp tr.t-aux td:first-child { box-shadow: inset 3px 0 0 var(--fg-3); }
+.pp-tipo { margin-left: 6px; font: 600 10px var(--mono); letter-spacing: .06em; text-transform: uppercase; color: var(--fg-3); }
+.pp-desg { margin-top: 12px; padding: 12px 14px; border-radius: 12px; background: rgba(79, 216, 255, .05); box-shadow: inset 0 0 0 1px rgba(79, 216, 255, .25); }
+.pp-desg-h { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: baseline; margin-bottom: 8px; }
+.pp-desg-t { width: min(560px, 100%); border-collapse: collapse; font-size: 13px; }
+.pp-desg .pp-desg-t th { text-align: left; font-weight: 500; color: var(--fg-2); padding: 4px 8px 4px 0; background: none; border: 0; letter-spacing: 0; text-transform: none; font-size: 12.5px; }
+.pp-desg .pp-desg-t td { padding: 4px 0 4px 12px; border: 0; font-family: var(--mono); white-space: nowrap; }
+.pp-desg .pp-desg-t tr.tot th, .pp-desg .pp-desg-t tr.tot td { border-top: 1px solid var(--line); color: var(--fg); font-weight: 700; }
+.pp-desg details { margin-top: 8px; }
+.pp-desg summary { cursor: pointer; color: var(--cian); font-size: 12.5px; }
+@media (max-width: 760px) { .pp-det .pp-desg { position: sticky; left: 0; width: calc(100vw - 64px); box-sizing: border-box; } .pp-desg .pp-desg-t { font-size: 12px; } .pp-desg .pp-desg-t td { padding-left: 8px; } }
+
+/* v1.7 · lectura del libro en PDF */
+.pp-prog { margin: 12px 0 0; padding: 10px 12px; border-radius: 10px; font: 600 13px var(--mono); color: var(--cian); background: rgba(79, 216, 255, .07); box-shadow: inset 0 0 0 1px rgba(79, 216, 255, .3); }
+/* v1.8 · avisos de la importación de mediciones y documento de conversión */
+.pp-avisos { margin: 10px 0; }
+.pp-avisos summary { cursor: pointer; line-height: 1.5; }
+.pp-avisos ul { margin: 8px 0 0 18px; padding: 0; font-size: 12.5px; max-height: 220px; overflow: auto; overflow-wrap: anywhere; }
+.hoja .d-conv .d-emp { text-align: left; font-size: 9pt; }
+input[type="file"] { max-width: 100%; }

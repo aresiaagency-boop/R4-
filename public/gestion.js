@@ -67,7 +67,7 @@ const DEMO = R.DEMO;
 (() => {
   const hoy = hoyISO(), lunes = (() => { const d = new Date(hoy + 'T12:00:00'); d.setDate(d.getDate() - ((d.getDay() + 6) % 7)); return iso(d); })();
   DEMO.config = Object.assign({ ventas_anuales_ref: '1150000', objetivo_beneficio: '20', umbral_ci: '15', coste_jornada_oficial: '150', coste_jornada_peon: '120', dias_nomina: '21', correo_materiales: '',
-    presupuesto_ultimo: 'R4-26083', presupuesto_iva: '21', presupuesto_gg: '0', presupuesto_bi: '0', presupuesto_validez: '30',
+    presupuesto_ultimo: 'R4-26083', presupuesto_iva: '21', presupuesto_gg: '9', presupuesto_bi: '15', presupuesto_validez: '30',
     presupuesto_condiciones: 'Oferta válida durante el plazo indicado desde su fecha.\nLas mediciones son estimadas: se certificará la obra realmente ejecutada a los precios de este presupuesto.\nNo incluye trabajos no descritos en las partidas, licencias ni tasas.\nForma de pago: según certificaciones de obra conformadas por el cliente.',
     empresa_nombre: 'R4 Rehabilitación de Estructuras', empresa_cif: '', empresa_direccion: 'Carrer Bellavista-C 14, Urb. Bellavista Arenal · 07600 Arenal (Mallorca)',
     empresa_telefonos: '655 915 236 · 971 29 07 86', empresa_email: 'proyectos@r4estructuras.com', empresa_web: 'r4estructuras.com' }, DEMO.config);
@@ -136,12 +136,25 @@ const DEMO = R.DEMO;
     P(12, 'RS-01', 'Gestión de residuos de obra', 'ud', null, 70, 0.5, 'Auxiliares')
   ];
   DEMO.partidas_otras = [
-    P(101, 'EHR010', 'Reparación superficial de hormigón armado con mortero R4', 'm²', 64.35, 35, 0.35, 'Estructuras', { fuente: 'libro', anio: 2026, fuente_ref: 'Libro de precios de la construcción 2026', descripcion_larga: 'Reparación superficial de elemento de hormigón armado: saneado, pasivado de armaduras y mortero R4. Libro de ejemplo.' }),
-    P(102, 'EAV020', 'Refuerzo de vigueta con perfil metálico', 'm', 98.1, 50, 0.4, 'Estructuras', { fuente: 'libro', anio: 2026, fuente_ref: 'Libro de precios de la construcción 2026' }),
-    P(103, 'EAS030', 'Encamisado metálico de pilar con angulares y presillas', 'ud', 1380, 45, 2.8, 'Estructuras', { fuente: 'libro', anio: 2026, fuente_ref: 'Libro de precios de la construcción 2026' }),
-    P(104, 'AND010', 'Andamio tubular homologado (mes)', 'm²', 7.2, 80, 0.02, 'Medios auxiliares', { fuente: 'libro', anio: 2026, fuente_ref: 'Libro de precios de la construcción 2026' }),
-    P(105, 'GRA010', 'Transporte de residuos a vertedero autorizado', 'm³', 18.4, 60, 0.05, 'Gestión de residuos', { fuente: 'libro', anio: 2026, fuente_ref: 'Libro de precios de la construcción 2026' }),
-    P(106, 'RPP020', 'Pintura plástica en techos', 'm²', 9.8, 40, 0.06, 'Revestimientos', { fuente: 'libro', anio: 2026, fuente_ref: 'Libro de precios de la construcción 2026' }),
+    // libro de ejemplo (ficticio) con capítulos, subcapítulos y precio descompuesto: mano de obra, materiales, maquinaria y medios auxiliares
+    ...[
+      ['XRH010', 'Reparación superficial de hormigón armado con mortero de reparación', 'm²', 'REHABILITACIÓN, REPARACIÓN Y MANTENIMIENTO', 'Estructuras de hormigón', [['MO-OF1', 0.6, 'h', 'Oficial 1ª (ejemplo)', 30, 'mo'], ['MO-PEON', 0.4, 'h', 'Peón (ejemplo)', 24, 'mo'], ['MT-MORT', 6, 'kg', 'Mortero de reparación (ejemplo)', 2, 'mat'], ['MT-PASIV', 0.25, 'kg', 'Pasivador (ejemplo)', 15, 'mat']]],
+      ['XRH020', 'Reparación de vigueta de hormigón con saneado, pasivado y mortero', 'm', 'REHABILITACIÓN, REPARACIÓN Y MANTENIMIENTO', 'Estructuras de hormigón', [['MO-OF1', 1, 'h', 'Oficial 1ª (ejemplo)', 30, 'mo'], ['MO-PEON', 0.5, 'h', 'Peón (ejemplo)', 24, 'mo'], ['MT-MORT', 4, 'kg', 'Mortero de reparación (ejemplo)', 2, 'mat'], ['MQ-MART', 0.2, 'h', 'Martillo (ejemplo)', 5, 'maq']]],
+      ['XRV020', 'Refuerzo de vigueta con perfil metálico', 'm', 'REHABILITACIÓN, REPARACIÓN Y MANTENIMIENTO', 'Refuerzos', [['MO-CERR', 0.8, 'h', 'Oficial cerrajero (ejemplo)', 34, 'mo'], ['MT-PERF', 9, 'kg', 'Perfil de acero (ejemplo)', 2, 'mat'], ['MT-ANCL', 2, 'ud', 'Anclaje químico (ejemplo)', 5, 'mat']]],
+      ['XRP030', 'Encamisado metálico de pilar con angulares y presillas', 'ud', 'REHABILITACIÓN, REPARACIÓN Y MANTENIMIENTO', 'Refuerzos', [['MO-CERR', 14, 'h', 'Oficial cerrajero (ejemplo)', 34, 'mo'], ['MO-PEON', 8, 'h', 'Peón (ejemplo)', 24, 'mo'], ['MT-ANG', 150, 'kg', 'Angulares y presillas (ejemplo)', 2, 'mat'], ['MQ-SOLD', 3, 'h', 'Equipo de soldadura (ejemplo)', 3, 'maq']]],
+      ['XDL020', 'Demolición de losa de hormigón armado con martillo neumático', 'm²', 'DEMOLICIONES', 'Forjados', [['MO-ESP', 1, 'h', 'Peón especializado (ejemplo)', 25, 'mo'], ['MO-PEON', 0.8, 'h', 'Peón (ejemplo)', 24, 'mo'], ['MQ-MART', 0.9, 'h', 'Martillo (ejemplo)', 5, 'maq'], ['MQ-COMP', 0.45, 'h', 'Compresor (ejemplo)', 8, 'maq']]],
+      ['XDC040', 'Desmontaje de cobertura de teja con medios manuales', 'm²', 'DEMOLICIONES', 'Cubiertas', [['MO-OF1', 0.2, 'h', 'Oficial 1ª (ejemplo)', 30, 'mo'], ['MO-PEON', 0.5, 'h', 'Peón (ejemplo)', 24, 'mo']]],
+      ['XPT020', 'Pintura plástica en techos', 'm²', 'PINTURA Y REVESTIMIENTOS', 'Pinturas interiores', [['MO-PINT', 0.12, 'h', 'Oficial pintor (ejemplo)', 29, 'mo'], ['MT-PINT', 0.3, 'l', 'Pintura plástica (ejemplo)', 7, 'mat']]],
+      ['XAN010', 'Andamio tubular homologado (alquiler mensual)', 'm²', 'SEGURIDAD Y SALUD', 'Medios auxiliares', [['MQ-AND', 1, 'm²', 'Alquiler de andamio (ejemplo)', 5, 'maq'], ['MO-PEON', 0.04, 'h', 'Peón (ejemplo)', 24, 'mo']]]
+    ].map(([codigo, descripcion, ud, capitulo, familia, comps], k) => {
+      const comp = comps.map(([c, r, u, d, pu, t]) => ({ c, r, u, d, p: pu, i: Math.round(r * pu * 100) / 100, t }));
+      const sub = comp.reduce((a, x) => a + x.i, 0), aux = Math.round(sub * 0.07 * 100) / 100;
+      comp.push({ c: '%', r: 7, u: '%', d: 'Medios auxiliares', p: Math.round(sub * 100) / 100, i: aux, t: 'aux' });
+      const sum = (t) => Math.round(comp.filter((x) => x.t === t).reduce((a, x) => a + x.i, 0) * 100) / 100;
+      const precio = Math.round((sub + aux) * 100) / 100, horas = comp.filter((x) => x.t === 'mo').reduce((a, x) => a + x.r, 0);
+      return P(101 + k, codigo, descripcion, ud, precio, Math.round(sum('mat') * 10000 / precio) / 100, Math.round(horas / 8 * 1000) / 1000, familia,
+        { fuente: 'libro', anio: 2026, fuente_ref: 'Precios de la construcción (ejemplo) · 2026', capitulo, precio_mo: sum('mo'), precio_mat: sum('mat'), precio_maq: sum('maq'), precio_aux: aux, horas_mo: horas, descompuesto: comp });
+    }),
     P(201, '1.1.1', 'REPARACIÓN DE VIGUETAS', 'Ml', 85, 30, 0.3, 'ACTUACIÓN EN VIGUETAS', { fuente: 'proyecto', fuente_ref: 'R4-26084', cliente_id: 5, ejemplo: false, descripcion_larga: 'Saneado del hormigón, pasivado de armaduras y reconstrucción con mortero R4. Incluye protección final con pintura anticarbonatación.' }),
     P(202, '1.1.2', 'REFUERZO DE VIGUETAS CON MECANOVIGA', 'Ml', 120, 55, 0.35, 'ACTUACIÓN EN VIGUETAS', { fuente: 'proyecto', fuente_ref: 'R4-26084', cliente_id: 5, ejemplo: false }),
     P(203, '1.1.3', 'PINTURA DE TECHO', 'M²', 9.5, 40, 0.06, 'ACTUACIÓN EN VIGUETAS', { fuente: 'proyecto', fuente_ref: 'R4-26084', cliente_id: 5, ejemplo: false })
@@ -154,7 +167,7 @@ const DEMO = R.DEMO;
         L('1.1', 'Mecanoviga · refuerzo de vigueta', 'ml', 9.6, 95, { partida_id: 1, material_pct: 55, jornadas_ud: 0.35, mediciones: [{ t: '3 viguetas', n: 3, l: 3.2, p: 9.6 }] }),
         L('1.2', 'Reparación de viga castellana', 'ml', 8, 140, { partida_id: 3, jornadas_ud: 0.6 }),
         L('1.3', 'Apuntalamiento provisional de forjado', 'm²', 60, 12, { partida_id: 2, material_pct: 25, jornadas_ud: 0.06 })] }] },
-    { id: 1, codigo: 'R4-26084', titulo: 'Reparación de forjado de garaje', cliente_id: 5, ubicacion: "C/ Neptú 12, s'Arenal", ajuste_pct: 0, gg_pct: 0, bi_pct: 0, iva_pct: 21, validez_dias: 30, estado: 'enviado', obra_id: null, origen: 'xls',
+    { id: 1, codigo: 'R4-26084', titulo: 'Reparación de forjado de garaje', cliente_id: 5, ubicacion: "C/ Neptú 12, s'Arenal", ajuste_pct: 0, gg_pct: 9, bi_pct: 15, iva_pct: 21, validez_dias: 30, estado: 'enviado', obra_id: null, origen: 'xls',
       fecha: addDias(hoy, -3), cabecera: 'MEDICIONES Y PRESUPUESTO PARA REPARACIÓN DE FORJADO', autor: 'Arq. técnica Elena Prats (ejemplo)', notas: 'Mediciones del aparejador importadas desde Excel.', condiciones: '', created_at: addDias(hoy, -3), updated_at: addDias(hoy, -2),
       capitulos: [
         { numero: '1', titulo: 'REPARACIÓN DE FORJADO DE GARAJE', memoria: 'El forjado presenta corrosión de armaduras en viguetas y vigas planas.\nSe repararán las zonas dañadas y se reforzarán las viguetas que lo necesiten.', faltas: 'Residuos\nAndamios', lineas: [] },
@@ -165,13 +178,17 @@ const DEMO = R.DEMO;
           L('1.1.3', 'PINTURA DE TECHO', 'M²', 100, 9.5, { partida_id: 203, material_pct: 40, jornadas_ud: 0.06, mediciones: [{ n: 1, l: 12.5, a: 8, p: 100 }] })] },
         { numero: '2', titulo: 'MEDIOS AUXILIARES Y REDUCCIONES', memoria: '', faltas: '', lineas: [
           L('2.1', 'ALQUILER DE PUNTALES', 'mes', 2, 150, { material_pct: 80, jornadas_ud: 0.5, mediciones: [{ n: 2, p: 2 }] }),
-          L('2.2', 'REDUCCIÓN EN ALIVIADERO', 'Ud', -1, 30, { mediciones: [{ n: -1, p: -1 }] })] }] },
+          L('2.2', 'REDUCCIÓN EN ALIVIADERO', 'Ud', -1, 30, { mediciones: [{ n: -1, p: -1 }] }),
+          L('2.3', 'Reparación de vigueta de hormigón con saneado, pasivado y mortero', 'm', 6, 0, { partida_id: 102, libro: 'XRH020', mediciones: [{ t: 'Viguetas sueltas en rampa', n: 3, l: 2, p: 6 }] })] }] },
     { id: 2, codigo: '38', titulo: 'Refuerzo de pilar para reforma de local', cliente_id: 4, ubicacion: 'Palma', ajuste_pct: 0, gg_pct: 0, bi_pct: 0, iva_pct: 21, validez_dias: 30, estado: 'aceptado', obra_id: 3, origen: 'plataforma',
       fecha: addDias(hoy, -9), cabecera: 'PRESUPUESTO', autor: '', notas: '', condiciones: '', created_at: addDias(hoy, -9), updated_at: addDias(hoy, -4),
       capitulos: [{ numero: '1', titulo: 'REFUERZO DE PILARES', memoria: '', faltas: '', lineas: [
         L('1.1', 'Encamisado de pilar', 'ud', 4, 1450, { partida_id: 5, material_pct: 40, jornadas_ud: 3 }),
         L('1.2', 'Reparación de hormigón armado', 'm²', 187, 85, { partida_id: 4, material_pct: 30, jornadas_ud: 0 })] }] }
   ];
+  DEMO.presupuestos.forEach((pr) => (pr.capitulos || []).forEach((c) => c.lineas.forEach((l) => { const b = l.libro && DEMO.partidas_otras.find((x) => x.codigo === l.libro); if (!b) return;
+    Object.assign(l, { precio: b.precio, material_pct: b.material_pct, jornadas_ud: b.jornadas_ud, descripcion_larga: 'Saneado, pasivado de armaduras y reconstrucción con mortero (ejemplo).',
+      desglose: { precio: b.precio, mo: b.precio_mo, mat: b.precio_mat, maq: b.precio_maq, aux: b.precio_aux, horas: b.horas_mo, codigo: b.codigo, fuente: 'Libro 2026 · ' + b.fuente_ref, comp: b.descompuesto } }); delete l.libro; })));
   DEMO.usuarios = (DEMO.usuarios || []).concat([
     { email: 'presidencia.neptuno@correo.example', nombre: 'Joan Mas (CP Edificio Neptuno)', rol: 'pendiente', estado: 'pendiente', solicitud: 'cliente', cliente_sugerido: 5, accesos: 0, created_at: addDias(hoy, 0) },
     { email: 'secretaria@r4.example', nombre: 'Secretaría R4', rol: 'administracion', estado: 'activo', solicitud: 'equipo', aprobado_por: 'direccion@r4.example', accesos: 31, ultimo_acceso: addDias(hoy, 0), created_at: addDias(hoy, -8) }
@@ -233,6 +250,9 @@ function recalcDemo() {
     const f = fu.get(k) || { fuente: x.fuente, anio: x.anio || null, fuente_ref: x.fuente_ref || null, cliente_id: x.cliente_id || null, cliente_nombre: (R.clientesDe(d).find((c) => String(c.id) === String(x.cliente_id)) || {}).nombre || null, partidas: 0, activas: 0, sin_precio: 0 };
     f.partidas++; if (x.activo !== false) f.activas++; if (x.precio == null) f.sin_precio++; fu.set(k, f); });
   d.partidas_fuentes = [...fu.values()];
+  const pc = new Map(); (d.partidas_otras || []).filter((x) => x.fuente === 'libro' && x.activo !== false && x.capitulo).forEach((x) => {
+    const k = x.anio + '|' + x.capitulo + '|' + x.familia; const v = pc.get(k) || { anio: x.anio, capitulo: x.capitulo, familia: x.familia, partidas: 0, orden: x.id }; v.partidas++; pc.set(k, v); });
+  d.partidas_capitulos = [...pc.values()].sort((a, b) => b.anio - a.anio || a.orden - b.orden);
   d.permisos = Object.fromEntries(Object.keys(MATRIZ).map((k) => [k, (MATRIZ[k] || []).includes(rolActual())]));
 }
 let nid = 1000;

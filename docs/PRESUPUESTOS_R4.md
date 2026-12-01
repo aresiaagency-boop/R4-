@@ -57,8 +57,9 @@ Búsqueda (`partidas_buscar`): por palabras, sin tildes, en código, descripció
 importe partida = round(cantidad × precio, 2)
 PEM             = Σ importes
 ajuste          = PEM × ajuste %          (condiciones de ejecución; negativo = descuento)
-GG, BI          = (PEM + ajuste) × GG %, × BI %
-base imponible  = PEM + ajuste + GG + BI  → «total» (lo que pasa a la obra al aceptar)
+GG, BI          = (PEM + ajuste) × GG %, × BI %       (por defecto GG 9 % y BI 15 %, al final del presupuesto · nota de voz del 30 nov)
+base imponible  = PEM + ajuste + GG + BI  → «total» (lo que pasa a la obra al aceptar; con GG/BI el documento lo llama
+                  «Presupuesto de ejecución por contrata»)
 IVA             = base × IVA %            (21 / 10 / 4 / 0)
 TOTAL           = base + IVA               → en letras en el documento
 ```
@@ -77,3 +78,55 @@ El cliente lo ve desde su portal (solo enviados/aceptados, sin notas, faltas, % 
 - `.xls` (BIFF8 en contenedor OLE), `.xlsx` (ZIP + XML con `DecompressionStream`), texto pegado (tabuladores o `;`).
 - `.bc3` FIEBDC-3 (Presto, Arquímedes, TCQ, bancos de precios): juego 850/437/ANSI; árbol raíz## → capítulos# → partidas con `~M` mediciones; para el libro, unidades de obra que no son descompuestos de otra.
 - Evaluación: `npm run eval:presupuestos` (eval/presupuestos-importacion.jsonl, 100 % obligatorio). Cada archivo de arquitecto que se lea mal → caso nuevo.
+
+## 8. Libro de precios del COAATMCA en PDF (v1.7 · `docs/NOTAS_VOZ_2026-11-30.md`)
+
+- «Precios de la construcción · Mallorca» del Colegio de Aparejadores (edición anual, julio). Se importa tal cual en PDF:
+  Presupuestos → Importar → Libro de la construcción → elegir el PDF (lo lee el navegador con pdf.js, ~5 s para 496 páginas)
+  → revisar → Importar (lotes de 250). La edición anterior queda archivada.
+- Lector: `public/libro-pdf.js` (`R4LIBRO.desdeArchivo`). Solo páginas con «Página N»; capítulos «• … •» (cuerpo ≥ 13),
+  subcapítulos (cuerpo 11–14), partidas «código · ud · texto · precio» y descompuesto «código · rendimiento ud · descripción ·
+  precio · importe». Fuera portada, anunciantes, tablas salariales, notas, publicidad e índice.
+- Desglose de cada partida: mano de obra (`mo…` por horas u oficios por horas), maquinaria (`mq…` o máquinas por horas/días),
+  materiales (resto; ojo: hay códigos `mo…` que son materiales por unidad, p. ej. «mo074 · u · Desagüe TPO») y medios auxiliares (`%`).
+  Suma = precio (comprobado: 1.740 de 1.745 cuadran al céntimo; 5 no traen descompuesto).
+- Alternativa local: `python3 scripts/libro-pdf.py libro.pdf salida` → `salida.json` + `salida.xlsx` (columnas Capítulo · Subcapítulo ·
+  Mano de obra · Materiales · Maquinaria · Medios auxiliares · Horas MO · Descompuesto), importable como Excel.
+- En el presupuesto: precio directo. El desglose (por ud, por la cantidad y %) y el descompuesto se ven en el editor; no salen
+  en el documento ni en el portal del cliente. Reparto del PEM interno: mano de obra / materiales / maquinaria / medios auxiliares.
+- El libro avisa: precios de obra nueva y sin costes indirectos; en reparación aplicar el ajuste por condiciones de ejecución.
+- NUNCA subir el PDF ni su extracción al repositorio (publicación del colegio; repo público).
+
+## 9. Mediciones de arquitectos: BC3, PZH, PDF y conversión (v1.8 · `docs/NOTAS_VOZ_2026-12-01.md`)
+
+- Presupuestos → Importar → Mediciones: `.bc3` (también dentro de un `.zip`), `.pzh`, `.pdf`, `.xls/.xlsx`, `.csv` o pegado.
+- **BC3**: además de capítulos, partidas y `~M`, cada partida con descomposición `~D` trae su desglose (mano de obra tipo 1,
+  maquinaria 2, materiales 3, medios auxiliares %) → `presupuesto_lineas.desglose` (no sale al cliente). Las líneas con «%» y
+  uds ≤ 1 se marcan como porcentaje, como en el Excel de R4.
+- **PZH**: obra de Presto 8–14 en su formato propio (binario, comprimido, sin norma publicada). Si el archivo es en realidad un BC3
+  (renombrado o en zip) se lee; si no, la plataforma explica cómo exportar a BC3 (Presto: Archivo → Exportar → FIEBDC-3) y da el
+  mensaje para el arquitecto. Lector nativo: solo con un .pzh real de muestra (hay visores de terceros que lo abren; subir allí la obra
+  de un cliente es decisión de R4).
+- **PDF** (`public/mediciones-pdf.js`, pdf.js): busca la cabecera de la tabla (Uds · Longitud · Anchura · Altura · Parcial · Cantidad ·
+  Precio · Importe y variantes; admite la doble cabecera de Arquímedes y la columna NUM de orden de TCQ) y coloca cada número bajo su
+  columna. El capítulo que se repite arriba de cada página es continuación (no corta la partida). Capítulos «CAPÍTULO n» /
+  «SUBCAPÍTULO n.m» / «Presupuesto parcial nº n» o «01 TÍTULO EN MAYÚSCULAS»; partidas «código · ud · descripción». Descarta
+  membretes y pies repetidos, «suma y sigue / suma anterior» y totales. Avisa si la suma de parciales no da la cantidad o si
+  cantidad × precio ≠ importe.
+- **Convertir** (desde la previa o desde un presupuesto): **Excel R4** (`xlsxR4`, el mismo formato que se importa, comprimido con
+  `comprimirZip`), **BC3** (`bc3Escribir`, FIEBDC-3/2012 en ANSI, precio directo sin descompuestos) y **PDF**.
+  - **Desde la previa la conversión es fiel al archivo del técnico**: GG, BI, IVA y baja salen del `~K` del BC3; si el archivo no los
+    trae, solo PEM (no se inventan). El PDF es un documento neutro «MEDICIONES Y PRESUPUESTO · Conversión de «archivo»», sin membrete,
+    validez, condiciones ni firmas de R4 (sin precios → «MEDICIONES»). Los GG 9 % y BI 15 % de R4 solo se aplican al pulsar
+    **Crear presupuesto**.
+  - Desde un presupuesto R4 abierto, Excel y BC3 llevan los totales y porcentajes de ese presupuesto.
+- **BC3, casos difíciles** (v1.8.1): líneas de medición tipo 3 (expresión con a, b, c, d, p: se evalúa sin `eval`), última línea sin
+  sus `\` finales, `~M` sin código padre, concepto repetido en un capítulo (medición por su posición), sin total en `~M` ni
+  rendimiento en `~D` (cantidad = suma de líneas), `~C` sin precio con `~D` (precio = suma del descompuesto, + CI), subcapítulos hasta
+  12 niveles, capítulos que se contienen a sí mismos. Avisa si las líneas no suman la cantidad o si el precio no cuadra con su
+  descompuesto.
+- **Previa**: los avisos salen en un recuadro desplegable (todos, no solo los tres primeros) y un capítulo repetido se señala. Topes de
+  un presupuesto: 400 capítulos/subcapítulos, 1.500 partidas, 20.000 líneas de medición; si se pasa, se puede convertir pero no crear.
+- **Zip**: con BC3, con Excel (.xlsx/.xls), con un .pzh (BC3 o binario → guía), con contraseña o dañado → mensaje claro. Un .xlsx
+  renombrado a .pzh se lee como Excel.
+- Evaluación: casos `abrir`, `pdf-mediciones` y `conversion` en `eval/presupuestos-importacion.jsonl` (ida y vuelta sin pérdidas).

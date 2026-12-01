@@ -1,6 +1,6 @@
 {
   "name": "r4-plataforma",
-  "version": "1.6.0",
+  "version": "1.8.1",
   "private": true,
   "description": "Plataforma R4 Rehabilitación de Estructuras · ATLAS + ECO (n8n, Postgres, Evolution API) · A.R.E.S. I.A.",
   "type": "module",

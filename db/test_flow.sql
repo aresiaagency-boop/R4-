@@ -254,4 +254,65 @@ BEGIN
   ASSERT r4_api(jsonb_build_object('op', 'partida_set', 'codigo', 'R4-VP-01', 'descripcion', 'Otra', 'actor', dir))->>'error' LIKE 'ya existe la partida%', 'partida R4 repetida';
   RAISE NOTICE 'Presupuestos v1.6: OK';
 END $t$;
+-- 12) Libro de precios con desglose (nota de voz 30 nov): capítulos, MO/materiales, precio directo en el presupuesto, GG 9 % + BI 15 %
+DO $t$
+DECLARE
+  dir jsonb := jsonb_build_object('via', 'password');
+  clie jsonb := jsonb_build_object('email', 'cliente@r4.test', 'via', 'google');
+  cli bigint := (SELECT id FROM clientes WHERE email = 'cliente@r4.test');
+  r jsonb; pid bigint; pt partidas%ROWTYPE; comp jsonb;
+BEGIN
+  ASSERT (SELECT valor FROM r4_config WHERE clave = 'presupuesto_gg') = '9' AND (SELECT valor FROM r4_config WHERE clave = 'presupuesto_bi') = '15', 'GG 9 % y BI 15 % por defecto';
+  comp := jsonb_build_array(jsonb_build_object('c', 'MO-OF1', 'r', 0.2, 'u', 'h', 'd', 'Oficial (prueba)', 'p', 30, 'i', 6, 't', 'mo'),
+                            jsonb_build_object('c', 'MO-PEON', 'r', 0.5, 'u', 'h', 'd', 'Peón (prueba)', 'p', 24, 'i', 12, 't', 'mo'),
+                            jsonb_build_object('c', '%', 'r', 5, 'u', '%', 'd', 'Medios auxiliares', 'p', 18, 'i', 0.9, 't', 'aux'));
+  r := r4_api(jsonb_build_object('op', 'partidas_importar', 'fuente', 'libro', 'anio', '2026', 'fuente_ref', 'COAATMCA nº 48', 'actor', dir, 'partidas', jsonb_build_array(
+        jsonb_build_object('codigo', 'ZZ020', 'descripcion', 'Segunda en el libro', 'unidad', 'm²', 'precio', '100', 'capitulo', 'DEMOLICIONES', 'familia', 'Cubiertas',
+                           'precio_mo', '40', 'precio_mat', '50', 'precio_maq', '5', 'precio_aux', '5', 'horas_mo', '1.2'),
+        jsonb_build_object('codigo', 'AA010', 'descripcion', 'Partida de prueba con desglose', 'unidad', 'm²', 'precio', '18.90', 'capitulo', 'DEMOLICIONES', 'familia', 'Cubiertas',
+                           'precio_mo', '18', 'precio_mat', '0', 'precio_maq', '0', 'precio_aux', '0.9', 'horas_mo', '0.7', 'descompuesto', comp))));
+  ASSERT (r->>'nuevas')::int = 2, 'libro con desglose: ' || r::text;
+  SELECT * INTO pt FROM partidas WHERE fuente = 'libro' AND anio = 2026 AND codigo = 'ZZ020';
+  ASSERT pt.material_pct = 50 AND pt.jornadas_ud = 0.15 AND pt.capitulo = 'DEMOLICIONES' AND pt.familia = 'Cubiertas', '% material y jornadas desde el desglose';
+  -- orden del libro (no alfabético) en el buscador por subcapítulo, con el desglose
+  r := r4_api(jsonb_build_object('op', 'partidas_buscar', 'fuente', 'libro', 'anio', '2026', 'capitulo', 'DEMOLICIONES', 'familia', 'Cubiertas', 'actor', dir));
+  ASSERT r->'partidas'->0->>'codigo' = 'ZZ020' AND (r->'partidas'->1->>'precio_mo')::numeric = 18 AND jsonb_array_length(r->'partidas'->1->'descompuesto') = 3, 'buscador por capítulo: ' || left(r::text, 300);
+  ASSERT EXISTS (SELECT 1 FROM jsonb_array_elements(r4_api(jsonb_build_object('op', 'summary', 'actor', dir))->'data'->'partidas_capitulos') e
+                  WHERE e->>'capitulo' = 'DEMOLICIONES' AND e->>'familia' = 'Cubiertas' AND (e->>'partidas')::int = 2), 'summary con capítulos del libro';
+  -- reimportar con otros precios actualiza el desglose
+  r := r4_api(jsonb_build_object('op', 'partidas_importar', 'fuente', 'libro', 'anio', '2026', 'actor', dir, 'partidas', jsonb_build_array(
+        jsonb_build_object('codigo', 'ZZ020', 'descripcion', 'Segunda en el libro', 'unidad', 'm²', 'precio', '110', 'precio_mo', '44', 'precio_mat', '55', 'horas_mo', '1.6'))));
+  ASSERT (SELECT precio_mo FROM partidas WHERE fuente = 'libro' AND anio = 2026 AND codigo = 'ZZ020') = 44
+     AND (SELECT jornadas_ud FROM partidas WHERE fuente = 'libro' AND anio = 2026 AND codigo = 'ZZ020') = 0.2, 'reimportación con desglose';
+  -- presupuesto nuevo: GG 9 % y BI 15 % al final; la línea guarda el desglose; el cliente solo ve el precio directo
+  r := r4_api(jsonb_build_object('op', 'presupuesto_set', 'titulo', 'Con libro', 'cliente_id', cli, 'actor', dir, 'capitulos', jsonb_build_array(jsonb_build_object('numero', '1', 'titulo', 'DEMOLICIONES',
+        'lineas', jsonb_build_array(jsonb_build_object('codigo', '1.1', 'descripcion', 'Partida de prueba con desglose', 'unidad', 'm²', 'cantidad', '100', 'precio', '18.90',
+          'partida_id', (SELECT id FROM partidas WHERE fuente = 'libro' AND codigo = 'AA010'),
+          'desglose', jsonb_build_object('precio', 18.90, 'mo', 18, 'mat', 0, 'maq', 0, 'aux', 0.9, 'horas', 0.7, 'codigo', 'AA010', 'fuente', 'Libro 2026', 'comp', comp)))))));
+  pid := (r->>'id')::bigint;
+  ASSERT (SELECT gg_pct FROM presupuestos WHERE id = pid) = 9 AND (SELECT bi_pct FROM presupuestos WHERE id = pid) = 15, 'GG/BI por defecto en el presupuesto';
+  ASSERT (r->'totales'->>'pem')::numeric = 1890 AND (r->'totales'->>'gg')::numeric = 170.10 AND (r->'totales'->>'bi')::numeric = 283.50
+     AND (r->'totales'->>'base')::numeric = 2343.60, 'PEM + 9 % + 15 %: ' || (r->'totales')::text;
+  r := r4_api(jsonb_build_object('op', 'presupuesto_get', 'id', pid, 'actor', dir));
+  ASSERT (r->'presupuesto'->'capitulos'->0->'lineas'->0->'desglose'->>'mo')::numeric = 18, 'desglose guardado en la línea';
+  PERFORM r4_api(jsonb_build_object('op', 'presupuesto_estado', 'id', pid, 'estado', 'enviado', 'actor', dir));
+  r := r4_api(jsonb_build_object('op', 'presupuesto_get', 'id', pid, 'actor', clie));
+  ASSERT r->>'ok' = 'true' AND NOT (r->'presupuesto'->'capitulos'->0->'lineas'->0 ? 'desglose') AND (r->'presupuesto'->'capitulos'->0->'lineas'->0->>'precio')::numeric = 18.90, 'cliente: precio directo sin desglose';
+  -- copiar del libro a la base R4 conserva el desglose
+  r := r4_api(jsonb_build_object('op', 'partida_set', 'codigo', 'AA010', 'descripcion', 'Partida de prueba con desglose', 'unidad', 'm²', 'precio', '18.90', 'precio_mo', '18', 'precio_mat', '0', 'horas_mo', '0.7', 'descompuesto', comp, 'actor', dir));
+  SELECT * INTO pt FROM partidas WHERE id = (r->>'id')::bigint;
+  ASSERT pt.fuente = 'r4' AND pt.precio_mo = 18 AND pt.material_pct = 0 AND pt.jornadas_ud = 0.088 AND jsonb_array_length(pt.descompuesto) = 3, 'copia a la base R4 con desglose';
+  -- editar la copia: el desglose se puede corregir; reimportar la base R4 sin desglose no pisa % material ni jornadas
+  r := r4_api(jsonb_build_object('op', 'partida_set', 'id', pt.id, 'precio', '20', 'precio_mo', '19', 'actor', dir));
+  ASSERT (SELECT precio_mo FROM partidas WHERE id = pt.id) = 19, 'partida_set edita el desglose';
+  PERFORM r4_api(jsonb_build_object('op', 'partida_set', 'codigo', 'VX-01', 'descripcion', 'Propia de R4', 'material_pct', '25', 'jornadas_ud', '0.5', 'actor', dir));
+  PERFORM r4_api(jsonb_build_object('op', 'partidas_importar', 'fuente', 'r4', 'actor', dir, 'partidas', jsonb_build_array(jsonb_build_object('codigo', 'VX-01', 'descripcion', 'Propia de R4', 'precio', '50'))));
+  ASSERT (SELECT material_pct FROM partidas WHERE fuente = 'r4' AND codigo = 'VX-01') = 25 AND (SELECT jornadas_ud FROM partidas WHERE fuente = 'r4' AND codigo = 'VX-01') = 0.5, 'reimportar R4 conserva % y jornadas';
+  PERFORM r4_api(jsonb_build_object('op', 'partidas_importar', 'fuente', 'r4', 'actor', dir, 'partidas', jsonb_build_array(jsonb_build_object('codigo', 'VX-01', 'descripcion', 'Propia de R4', 'material_pct', '30'))));
+  ASSERT (SELECT material_pct FROM partidas WHERE fuente = 'r4' AND codigo = 'VX-01') = 30, '% puesto a mano en la importación';
+  -- el summary no lleva el descompuesto de la base R4 (se pide con partidas_buscar): no crece con el libro
+  ASSERT NOT EXISTS (SELECT 1 FROM jsonb_array_elements(r4_api(jsonb_build_object('op', 'summary', 'actor', dir))->'data'->'partidas') e WHERE e ? 'descompuesto'), 'summary sin descompuesto';
+  ASSERT (SELECT precio_mo FROM partidas WHERE id = pt.id) = 19, 'el summary conserva el resto';
+  RAISE NOTICE 'Libro con desglose v1.7: OK';
+END $t$;
 ROLLBACK;

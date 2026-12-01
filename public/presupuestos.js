@@ -18,7 +18,7 @@ const view = document.getElementById('view');
 const XLS = () => window.R4XLS;
 
 const ui = { tab: 'lista', id: null, draft: null, cargando: false, sucio: false, pendiente: null, busy: false, det: new Set(), mem: new Set(), borrar: null,
-  filtro: '', estado: '', busq: null, base: { fuente: 'r4', ref: null, q: '', res: null, cargando: false, abierta: null, nueva: false },
+  filtro: '', estado: '', busq: null, base: { fuente: 'r4', ref: null, cap: '', fam: '', q: '', res: null, cargando: false, abierta: null, nueva: false },
   imp: { med: null, lib: null }, doc: null, docOpt: { med: true, larga: true, faltas: false } };
 
 /* ---------- utilidades ---------- */
@@ -42,9 +42,29 @@ const cfg = (k, d) => { const v = (D().config || {})[k]; return v == null || v =
 const cfgN = (k, d) => { const n = numES(cfg(k, '')); return Number.isFinite(n) ? n : d; };
 const editable = () => !!ui.draft && perm('presupuestos') && ['borrador', 'enviado'].includes(ui.draft.estado || 'borrador');
 const FUENTE = { r4: ['Base R4', 'ok'], libro: ['Libro', 'info'], proyecto: ['Proyecto', 'acc'] };
+// Desglose del precio (libro de precios descompuesto): en el documento sale el precio directo; aquí se consulta el reparto
+const TIPO_COMP = { mo: 'Mano de obra', mat: 'Materiales', maq: 'Maquinaria', aux: 'Medios auxiliares' };
+const tieneDesglose = (p) => p && [p.precio_mo, p.precio_mat, p.precio_maq, p.precio_aux].some((v) => v != null && v !== '');
+const desgloseDe = (p) => !tieneDesglose(p) ? null : { precio: num(p.precio), mo: num(p.precio_mo), mat: num(p.precio_mat), maq: num(p.precio_maq), aux: num(p.precio_aux),
+  horas: num(p.horas_mo), codigo: String(p.codigo || '').slice(0, 40), fuente: (p.fuente === 'libro' ? 'Libro ' + (p.anio || '') + (p.fuente_ref ? ' · ' + p.fuente_ref : '') : FUENTE[p.fuente] ? FUENTE[p.fuente][0] : '').slice(0, 120),
+  comp: Array.isArray(p.descompuesto) ? p.descompuesto.slice(0, 150) : [] };
+const resumenDesglose = (d, f = 1) => ['mo', 'mat', 'maq', 'aux'].filter((k) => num(d[k]) || k === 'mo' || k === 'mat').map((k) => `${{ mo: 'MO', mat: 'Mat.', maq: 'Maq.', aux: 'Aux.' }[k]} ${fN(num(d[k]) * f)}`).join(' · ');
+const tablaComp = (comp) => `<div class="tbl-wrap"><table class="pp-comp"><thead><tr><th>Código</th><th class="n">Rend.</th><th>Ud</th><th>Descripción</th><th class="n">Precio</th><th class="n">Importe</th></tr></thead><tbody>${comp.map((c) => `<tr class="t-${e2(c.t || 'mat')}"><td class="mono small">${e2(c.c || '')}</td><td class="n">${fQ(c.r)}</td><td>${e2(c.u || '')}</td><td>${e2(c.d || '')} <span class="pp-tipo">${e2(TIPO_COMP[c.t] || '')}</span></td><td class="n">${c.p == null ? '' : fN(c.p)}</td><td class="n">${c.i == null ? '' : fN(c.i)}</td></tr>`).join('')}</tbody></table></div>`;
+function desgloseHTML(l, ci, li) {
+  const d = l.desglose; if (!d) return '';
+  const base = num(d.precio) || num(l.precio), f = base ? num(l.precio) / base : 1, q = num(l.cantidad);
+  const filas = ['mo', 'mat', 'maq', 'aux'].filter((k) => num(d[k]) || k === 'mo' || k === 'mat');
+  return `<div class="pp-desg" id="pd-${ci}-${li}"><div class="pp-desg-h"><b>Desglose del precio</b><span class="muted small">En el documento sale solo el precio directo · ${e2(d.fuente || 'libro')}${d.codigo ? ' · ' + e2(d.codigo) : ''}</span></div>
+    <table class="pp-desg-t"><thead><tr><th></th><th class="n">Por ${e2(l.unidad || 'ud')}</th><th class="n">× ${fQ(q)}</th><th class="n">%</th></tr></thead><tbody>
+    ${filas.map((k) => `<tr><th>${TIPO_COMP[k]}</th><td class="n">${fN(num(d[k]) * f)}</td><td class="n">${fN(num(d[k]) * f * q)}</td><td class="n">${base ? fN(num(d[k]) * 100 / base, 1) : '—'}</td></tr>`).join('')}
+    <tr class="tot"><th>Precio directo</th><td class="n">${fN(l.precio)}</td><td class="n">${fN(importe(l))}</td><td class="n">100,0</td></tr></tbody></table>
+    ${num(d.horas) ? `<p class="muted small">Mano de obra: ${fQ(d.horas)} h por ${e2(l.unidad || 'ud')} · ${fQ(Math.round(d.horas * q * 10) / 10)} h en total (${fQ(Math.round(d.horas * q / 8 * 10) / 10)} jornadas).</p>` : ''}
+    ${Math.abs(num(l.precio) - base) > 0.005 ? `<p class="muted small">Precio del libro: ${fE(base)}. Con el precio actual (${fE(l.precio)}) el desglose se reparte en la misma proporción.</p>` : ''}
+    ${(d.comp || []).length ? `<details><summary>Descompuesto (${d.comp.length} línea${d.comp.length > 1 ? 's' : ''})</summary>${tablaComp(d.comp)}</details>` : ''}</div>`;
+}
 const sinTildes = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
 const empresaCfg = () => Object.fromEntries(['nombre', 'cif', 'direccion', 'telefonos', 'email', 'web'].map((k) => [k, cfg('empresa_' + k, '')]));
-const ORIGEN = { xls: 'Mediciones · Excel', bc3: 'Mediciones · BC3', atlas: 'Por WhatsApp (ATLAS)', plataforma: 'Plataforma' };
+const ORIGEN = { xls: 'Mediciones · Excel', bc3: 'Mediciones · BC3', pdf: 'Mediciones · PDF', atlas: 'Por WhatsApp (ATLAS)', plataforma: 'Plataforma' };
 
 /* ---------- modelo del borrador ---------- */
 function normLinea(l) {
@@ -52,7 +72,8 @@ function normLinea(l) {
   let acc = 0; ms.forEach((m) => { if (m.pct != null && m.a == null && m.h == null && Math.abs(num(m.l) - acc) < 0.0015) m.auto = true; acc = r6(acc + num(parcial(m))); });
   const cant = num(l.cantidad);
   return { partida_id: l.partida_id || null, codigo: l.codigo || '', descripcion: l.descripcion || '', descripcion_larga: l.descripcion_larga || '', unidad: l.unidad || 'ud',
-    cantidad: cant, precio: num(l.precio), material_pct: num(l.material_pct), jornadas_ud: num(l.jornadas_ud), mediciones: ms, manual: !ms.length || Math.abs(sumaMed(ms) - cant) > 0.0005 };
+    cantidad: cant, precio: num(l.precio), material_pct: num(l.material_pct), jornadas_ud: num(l.jornadas_ud), mediciones: ms, manual: !ms.length || Math.abs(sumaMed(ms) - cant) > 0.0005,
+    desglose: l.desglose && typeof l.desglose === 'object' ? l.desglose : null };
 }
 function normalizar(p) {
   const caps = (p.capitulos || []).map((c) => ({ numero: String(c.numero || ''), titulo: c.titulo || '', memoria: c.memoria || '', faltas: c.faltas || '', lineas: (c.lineas || []).map(normLinea) }));
@@ -77,7 +98,8 @@ function payload(x) {   // los textos van aunque estén vacíos: así se puede b
     capitulos: x.capitulos.map((c) => ({ numero: c.numero, titulo: c.titulo, memoria: c.memoria, faltas: c.faltas,
       lineas: c.lineas.filter((l) => String(l.descripcion).trim()).map((l) => sinNulos({ partida_id: l.partida_id || undefined, codigo: l.codigo, descripcion: l.descripcion, descripcion_larga: l.descripcion_larga,
         unidad: l.unidad, cantidad: r6(num(l.cantidad)), precio: num(l.precio), material_pct: num(l.material_pct), jornadas_ud: num(l.jornadas_ud),
-        mediciones: l.mediciones.length ? l.mediciones.map((m) => limpia({ t: m.t, n: m.n, l: m.l, a: m.a, h: m.h, p: parcial(m) ?? undefined, pct: m.pct })) : undefined })) })) });
+        mediciones: l.mediciones.length ? l.mediciones.map((m) => limpia({ t: m.t, n: m.n, l: m.l, a: m.a, h: m.h, p: parcial(m) ?? undefined, pct: m.pct })) : undefined,
+        desglose: l.desglose || undefined })) })) });
 }
 
 /* ---------- datos: API real o demostración ---------- */
@@ -86,7 +108,7 @@ async function llamar(p) {
   try { return await R.api('/api/r4', { method: 'POST', body: JSON.stringify(p) }); }
   catch (e) { if (e.status === 401) { toast('Tu acceso ha cambiado: vuelve a entrar.'); setTimeout(() => location.reload(), 1500); } throw e; }
 }
-const paraCliente = (p) => { const x = JSON.parse(JSON.stringify(p)); delete x.notas; delete x.origen; (x.capitulos || []).forEach((c) => { c.faltas = null; (c.lineas || []).forEach((l) => { delete l.material_pct; delete l.jornadas_ud; delete l.partida_id; }); }); return x; };
+const paraCliente = (p) => { const x = JSON.parse(JSON.stringify(p)); delete x.notas; delete x.origen; (x.capitulos || []).forEach((c) => { c.faltas = null; (c.lineas || []).forEach((l) => { delete l.material_pct; delete l.jornadas_ud; delete l.partida_id; delete l.desglose; }); }); return x; };
 async function obtener(id) {
   if (!isLive()) {
     const p = DEMO.presupuestos.find((x) => String(x.id) === String(id)); if (!p) throw new Error('presupuesto no encontrado');
@@ -157,6 +179,8 @@ function editor() {
   const acciones = [
     ed && `<button class="btn primary" type="button" data-p-guardar ${ui.busy ? 'disabled' : ''}>${ui.busy ? 'Guardando…' : 'Guardar'}</button>`,
     `<button class="btn" type="button" data-p-doc>Documento R4</button>`,
+    !R.esCliente() && `<button class="btn" type="button" data-p-exp="xlsx" title="Excel con el formato de R4 (mediciones, precios y resumen)">Excel</button>`,
+    !R.esCliente() && `<button class="btn" type="button" data-p-exp="bc3" title="BC3 (FIEBDC-3) para Presto, Arquímedes, TCQ…">BC3</button>`,
     perm('presupuestos') && x.id && `<button class="btn" type="button" data-p-dup>Duplicar</button>`,
     x.id && x.estado === 'borrador' && perm('presupuestos') && `<button class="btn" type="button" data-p-estado="enviado">Marcar enviado</button>`,
     x.id && ['borrador', 'enviado'].includes(x.estado) && perm('aprobar') && `<label class="small muted pp-ini">Inicio <input type="date" id="pp-ini" value="${addDias(hoyISO(), 7)}"></label><button class="btn primary" type="button" data-p-estado="aceptado">Aceptar y abrir obra</button>`,
@@ -209,13 +233,14 @@ function lineaHTML(l, ci, li, ed) {
     <td><input class="pp-cod mono" data-pl="${k}" data-k="codigo" value="${e2(l.codigo)}" ${dis} aria-label="Código"></td>
     <td><input class="pp-ud" data-pl="${k}" data-k="unidad" value="${e2(l.unidad)}" ${dis} aria-label="Unidad"></td>
     <td class="pp-desc"><input data-pl="${k}" data-k="descripcion" value="${e2(l.descripcion)}" ${dis} aria-label="Descripción" placeholder="Descripción de la partida">
-      <button class="pp-mini" type="button" data-p-lin-det="${k}" aria-expanded="${det}">${nm ? (nm === 1 ? '1 medición' : nm + ' mediciones') : 'Mediciones'}${l.descripcion_larga ? ' · texto' : ''} ${det ? '▴' : '▾'}</button>${l.partida_id ? '<span class="pp-tag">base</span>' : ''}</td>
+      <button class="pp-mini" type="button" data-p-lin-det="${k}" aria-expanded="${det}">${nm ? (nm === 1 ? '1 medición' : nm + ' mediciones') : 'Mediciones'}${l.descripcion_larga ? ' · texto' : ''}${l.desglose ? ' · desglose' : ''} ${det ? '▴' : '▾'}</button>${l.desglose ? `<span class="pp-tag" title="${e2(resumenDesglose(l.desglose))}">desglose</span>` : l.partida_id ? '<span class="pp-tag">base</span>' : ''}</td>
     <td class="n"><span class="pp-cant"><input class="in-n" id="pl-cant-${ci}-${li}" data-pl="${k}" data-k="cantidad" value="${fQ(l.cantidad)}" ${dis} aria-label="Cantidad" title="Admite 3x3,20">${nm ? (l.manual ? (ed ? `<button class="pp-mini" type="button" data-p-lin-auto="${k}" title="Usar la suma de las mediciones">∑</button>` : '') : '<span class="pp-sum" title="Suma de mediciones">∑</span>') : ''}</span></td>
     <td class="n"><input class="in-n" data-pl="${k}" data-k="precio" value="${l.precio ? fN(l.precio) : ''}" placeholder="—" ${dis} aria-label="Precio"></td>
     <td class="n mono" id="pl-imp-${ci}-${li}">${fE(importe(l))}</td>
     <td class="pp-acc">${ed ? `<button class="btn sm ${borrando ? 'danger' : ''}" type="button" data-p-lin-del="${k}" aria-label="Quitar partida">${borrando ? '¿Quitar?' : '×'}</button>` : ''}</td></tr>
     ${det ? `<tr class="pp-det"><td colspan="7"><label class="pp-larga">Texto de la partida<textarea data-pl="${k}" data-k="descripcion_larga" rows="${Math.min(9, 2 + Math.ceil(String(l.descripcion_larga).length / 120))}" ${dis}>${e2(l.descripcion_larga)}</textarea></label>
       ${medicionesHTML(l, ci, li, ed)}
+      ${desgloseHTML(l, ci, li)}
       ${ed ? `<div class="row pp-linacc"><button class="btn sm" type="button" data-p-lin-up="${k}">↑ Subir</button><button class="btn sm" type="button" data-p-lin-down="${k}">↓ Bajar</button>${perm('precios') && !l.partida_id ? `<button class="btn sm" type="button" data-p-lin-r4="${k}" title="Para reutilizarla en otros presupuestos y en ATLAS">★ Guardar en la base R4</button>` : ''}</div>` : ''}
       ${perm('precios') ? `<div class="pp-int"><label>% material <input class="in-n" data-pl="${k}" data-k="material_pct" value="${fQ(l.material_pct)}" ${dis}></label><label>Jornadas por ud <input class="in-n" data-pl="${k}" data-k="jornadas_ud" value="${fQ(l.jornadas_ud)}" ${dis}></label><span class="muted small">Datos internos para costes y planning.</span></div>` : ''}</td></tr>` : ''}`;
 }
@@ -238,14 +263,27 @@ function totalesHTML(x, t, ed) {
     <tr><th>Ajuste por condiciones de ejecución <input class="in-n in-pct" data-pd="ajuste_pct" value="${fQ(x.ajuste_pct)}" ${dis} aria-label="Ajuste %"> %</th><td class="mono" id="pt-aj">${fE(t.ajuste)}</td></tr>
     <tr><th>Gastos generales <input class="in-n in-pct" data-pd="gg_pct" value="${fQ(x.gg_pct)}" ${dis} aria-label="Gastos generales %"> %</th><td class="mono" id="pt-gg">${fE(t.gg)}</td></tr>
     <tr><th>Beneficio industrial <input class="in-n in-pct" data-pd="bi_pct" value="${fQ(x.bi_pct)}" ${dis} aria-label="Beneficio industrial %"> %</th><td class="mono" id="pt-bi">${fE(t.bi)}</td></tr>
-    <tr class="sep"><th>Base imponible</th><td class="mono" id="pt-base">${fE(t.base)}</td></tr>
+    <tr class="sep"><th>${x.gg_pct || x.bi_pct ? 'Presupuesto de ejecución por contrata (base imponible)' : 'Base imponible'}</th><td class="mono" id="pt-base">${fE(t.base)}</td></tr>
     <tr><th>IVA <select data-pd="iva_pct" ${dis} aria-label="IVA">${ivas.map((v) => `<option value="${v}" ${v === num(x.iva_pct) ? 'selected' : ''}>${fQ(v)} %</option>`).join('')}</select></th><td class="mono" id="pt-iva">${fE(t.iva)}</td></tr>
     <tr class="total"><th>TOTAL PRESUPUESTO</th><td class="mono" id="pt-total">${fE(t.total_con_iva)}</td></tr></tbody></table>
     <div><p class="pp-letras" id="pt-letras">${e2(letrasImporte(t.total_con_iva))}</p>
       ${perm('precios') || perm('presupuestos') ? `<p class="pp-interno" id="pt-int">${internoHTML(t)}</p>` : ''}</div></div>
     <label class="pp-cond">Condiciones que salen en el documento<textarea data-pd="condiciones" rows="5" ${dis} placeholder="${e2(cfg('presupuesto_condiciones', ''))}">${e2(x.condiciones)}</textarea></label>`, srcTag(isLive()));
 }
-const internoHTML = (t) => `<b>Interno</b> · no sale en el documento: material ${eur.format(t.material)} · mano de obra ${eur.format(Math.max(0, t.base - t.material))} · ${fQ(t.jornadas)} jornadas ≈ ${Math.ceil(t.jornadas / 3)} días con 2 oficiales + 1 peón${t.sin_precio ? ` · <span class="warn-t">${t.sin_precio} partida${t.sin_precio > 1 ? 's' : ''} sin precio</span>` : ''}`;
+// Reparto del PEM: con desglose del libro (proporcional al precio aplicado) o, si no, con el % de material de la partida
+function repartoPEM(x) {
+  const t = { mo: 0, mat: 0, maq: 0, aux: 0, con: 0, n: 0 };
+  (x.capitulos || []).forEach((c) => (c.lineas || []).forEach((l) => {
+    const imp = num(l.cantidad) * num(l.precio); if (!imp) return; t.n++;
+    const d = l.desglose, s = d ? num(d.mo) + num(d.mat) + num(d.maq) + num(d.aux) : 0;
+    if (d && s > 0) { t.con++; ['mo', 'mat', 'maq', 'aux'].forEach((k) => { t[k] += imp * num(d[k]) / s; }); }
+    else { const m = imp * num(l.material_pct) / 100; t.mat += m; t.mo += imp - m; }
+  }));
+  ['mo', 'mat', 'maq', 'aux'].forEach((k) => { t[k] = r2(t[k]); });
+  return t;
+}
+const internoHTML = (t) => { const r = ui.draft ? repartoPEM(ui.draft) : null;
+  return `<b>Interno</b> · no sale en el documento. ${r && r.n ? `Reparto del PEM: mano de obra <b>${eur.format(r.mo)}</b> · materiales <b>${eur.format(r.mat)}</b>${r.maq ? ` · maquinaria <b>${eur.format(r.maq)}</b>` : ''}${r.aux ? ` · medios auxiliares <b>${eur.format(r.aux)}</b>` : ''}${r.con < r.n ? ` <span class="muted">(${r.con} de ${r.n} partidas con desglose del libro; el resto, por su % de material)</span>` : ''}. ` : ''}${fQ(t.jornadas)} jornadas ≈ ${Math.ceil(t.jornadas / 3)} días con 2 oficiales + 1 peón${t.sin_precio ? ` · <span class="warn-t">${t.sin_precio} partida${t.sin_precio > 1 ? 's' : ''} sin precio</span>` : ''}`; };
 
 /* refresco sin repintar (no se pierde el foco al escribir) */
 const $ = (id) => document.getElementById(id);
@@ -260,6 +298,8 @@ function refrescarLinea(ci, li) {
   const c = ui.draft.capitulos[ci], l = c.lineas[li];
   setTxt(`pl-imp-${ci}-${li}`, fE(importe(l))); setTxt(`pc-sub-${ci}`, fE(subCap(c))); setTxt(`pm-sum-${ci}-${li}`, fQ(sumaMed(l.mediciones)));
   const q = $(`pl-cant-${ci}-${li}`); if (q && document.activeElement !== q) q.value = fQ(l.cantidad);
+  const dg = $(`pd-${ci}-${li}`);
+  if (dg && l.desglose) { const abierto = !!(dg.querySelector('details') || {}).open; dg.outerHTML = desgloseHTML(l, ci, li); if (abierto) { const n = $(`pd-${ci}-${li}`).querySelector('details'); if (n) n.open = true; } }
   refrescarTotales();
 }
 function marcar() { if (!ui.sucio) { ui.sucio = true; const s = $('pp-sucio'); if (s) s.innerHTML = pill('Sin guardar', 'warn'); } }
@@ -271,11 +311,13 @@ function buscadorHTML() {
     <select id="pp-bf" aria-label="Fuente">${opts([['', 'Todas las fuentes'], ['r4', 'Base R4'], ['libro', 'Libro de la construcción'], ['proyecto', 'Proyectos (este cliente)']], b.fuente)}</select><button class="btn sm" type="button" data-p-busq-cerrar>Cerrar</button></div>
     <div id="pp-bres">${resultadosHTML(b.res, true)}</div></div>`;
 }
+// texto largo sin repetir el título (los libros de precios empiezan el texto con el propio título)
+const restoTexto = (titulo, larga) => { const t = String(titulo || '').replace(/…$/, ''), l = String(larga || ''); return t && l.startsWith(t) ? l.slice(t.length).replace(/^[\s,;:.]+/, '') : l; };
 function resultadosHTML(res, añadir) {
   if (res === null) return '<p class="muted small">Escribe para buscar.</p>';
   if (res === 'cargando') return '<p class="muted small">Buscando…</p>';
   if (!res.length) return '<p class="muted small">Sin resultados.</p>';
-  return `<div class="tbl-wrap"><table class="pp-res"><tbody>${res.map((p) => { const f = FUENTE[p.fuente] || [p.fuente, '']; return `<tr><td>${pill(f[0] + (p.anio ? ' ' + p.anio : ''), f[1])}</td><td class="mono small">${e2(p.codigo)}</td><td><b>${e2(p.descripcion)}</b>${p.descripcion_larga ? `<div class="muted small pp-res-l">${e2(String(p.descripcion_larga).slice(0, 160))}${String(p.descripcion_larga).length > 160 ? '…' : ''}</div>` : ''}${p.fuente === 'proyecto' && p.fuente_ref ? `<div class="muted small">${e2(p.fuente_ref)}</div>` : ''}</td><td>${e2(p.unidad)}</td><td class="n mono">${p.precio == null ? pill('Sin precio', 'warn') : eur2.format(num(p.precio))}</td>
+  return `<div class="tbl-wrap"><table class="pp-res"><tbody>${res.map((p) => { const f = FUENTE[p.fuente] || [p.fuente, '']; return `<tr><td>${pill(f[0] + (p.anio ? ' ' + p.anio : ''), f[1])}</td><td class="mono small">${e2(p.codigo)}</td><td><b>${e2(p.descripcion)}</b>${(() => { const r = restoTexto(p.descripcion, p.descripcion_larga); return r ? `<div class="muted small pp-res-l">${e2(r.slice(0, 160))}${r.length > 160 ? '…' : ''}</div>` : ''; })()}${p.fuente === 'proyecto' && p.fuente_ref ? `<div class="muted small">${e2(p.fuente_ref)}</div>` : ''}${p.capitulo ? `<div class="muted small">${e2(p.capitulo)}${p.familia ? ' › ' + e2(p.familia) : ''}</div>` : ''}${tieneDesglose(p) ? `<details class="pp-res-d"><summary>${e2(resumenDesglose(desgloseDe(p)))}${num(p.horas_mo) ? ' · ' + fQ(p.horas_mo) + ' h' : ''}</summary>${Array.isArray(p.descompuesto) && p.descompuesto.length ? tablaComp(p.descompuesto) : ''}</details>` : ''}</td><td>${e2(p.unidad)}</td><td class="n mono">${p.precio == null ? pill('Sin precio', 'warn') : eur2.format(num(p.precio))}</td>
     <td>${añadir ? `<button class="btn sm primary" type="button" data-p-pick="${p.id}">Añadir</button>` : perm('precios') && p.fuente !== 'r4' ? `<button class="btn sm" type="button" data-p-copiar-r4="${p.id}">→ Base R4</button>` : ''}</td></tr>`; }).join('')}</tbody></table></div>`;
 }
 let tBusq = null;
@@ -302,7 +344,7 @@ function vistaBase() {
   const libros = fu.filter((f) => f.fuente === 'libro').sort((a, c) => num(c.anio) - num(a.anio));
   const proys = fu.filter((f) => f.fuente === 'proyecto');
   const r4 = (d.partidas || []).filter((p) => (p.fuente || 'r4') === 'r4');
-  const tabs = segs('p-fuente', b.fuente, [['r4', `Base R4 · ${r4.length}`], ['libro', `Libro de la construcción${libros.length ? ' · ' + libros.map((l) => l.anio).join(', ') : ''}`], ['proyecto', `Proyectos · ${proys.length}`]]);
+  const tabs = segs('p-fuente', b.fuente, [['r4', `Base R4 · ${r4.length}`], ['libro', `Libro de la construcción${libros.length ? ' · ' + [...new Set(libros.map((l) => l.anio))].join(', ') : ''}`], ['proyecto', `Proyectos · ${proys.length}`]]);
   let cuerpo;
   if (b.fuente === 'r4') cuerpo = baseR4(r4);
   else {
@@ -311,9 +353,21 @@ function vistaBase() {
         <b>${b.fuente === 'libro' ? 'Edición ' + e2(f.anio) : e2(f.fuente_ref || 'Proyecto')}</b><span>${e2(b.fuente === 'libro' ? (f.fuente_ref || 'Libro de precios') : (f.cliente_nombre || 'Sin cliente'))}</span>
         <span class="muted small">${num(f.partidas)} partidas${num(f.activas) < num(f.partidas) ? ' · ' + (num(f.activas) ? num(f.activas) + ' activas' : 'archivada') : ''}${num(f.sin_precio) ? ' · ' + num(f.sin_precio) + ' sin precio' : ''}</span></button>`; }).join('')}</div>`
       : `<div class="callout">${b.fuente === 'libro' ? 'Aún no hay ninguna edición del <b>libro de precios de la construcción</b>. Cada año, cuando se publique la nueva edición, impórtala en BC3 o Excel: la anterior queda archivada.' : 'Aún no hay partidas de proyecto. Se crean al importar las mediciones del arquitecto, aparejador o ingeniero de una obra (quedan ligadas a ese cliente).'} ${perm(b.fuente === 'libro' ? 'precios' : 'presupuestos') ? '<button class="btn" type="button" data-p-tab="importar">Importar</button>' : ''}</div>`;
-    cuerpo = `${tarjetas}${fuentes.length ? panel(b.fuente === 'libro' ? 'Buscar en el libro de la construcción' : 'Buscar en partidas de proyecto', `<div class="row pp-bq"><input type="search" id="pp-baseq" data-pbq value="${e2(b.q)}" placeholder="Código o texto (sin tildes también vale)" aria-label="Buscar en la base"></div><div id="pp-base-res">${resultadosHTML(b.res, false)}</div>`, b.ref ? pill(b.fuente === 'libro' ? 'Edición ' + b.ref : b.ref, 'info') : pill('Todas las ' + (b.fuente === 'libro' ? 'ediciones activas' : 'obras'))) : ''}`;
+    cuerpo = `${tarjetas}${b.fuente === 'libro' && fuentes.length ? navCapitulos() : ''}${fuentes.length ? panel(b.fuente === 'libro' ? (b.cap ? e2(b.cap) + (b.fam ? ' › ' + e2(b.fam) : '') : 'Buscar en el libro de la construcción') : 'Buscar en partidas de proyecto', `<div class="row pp-bq"><input type="search" id="pp-baseq" data-pbq value="${e2(b.q)}" placeholder="Código o texto (sin tildes también vale)" aria-label="Buscar en la base"></div><div id="pp-base-res">${resultadosHTML(b.res, false)}</div>`, b.ref ? pill(b.fuente === 'libro' ? 'Edición ' + b.ref : b.ref, 'info') : pill('Todas las ' + (b.fuente === 'libro' ? 'ediciones activas' : 'obras'))) : ''}`;
   }
   return `<div class="seg-wrap">${tabs}</div>${cuerpo}`;
+}
+function navCapitulos() {
+  const b = ui.base, todos = D().partidas_capitulos || [];
+  const anio = b.ref || String(Math.max(0, ...todos.map((x) => num(x.anio))) || '');
+  const filas = todos.filter((x) => String(x.anio) === String(anio));
+  if (!filas.length) return '';
+  const caps = []; filas.forEach((x) => { let c = caps.find((y) => y.t === x.capitulo); if (!c) { c = { t: x.capitulo, n: 0, subs: [] }; caps.push(c); } c.n += num(x.partidas); c.subs.push([x.familia, num(x.partidas)]); });
+  const sel = caps.find((c) => c.t === b.cap);
+  return panel(`Capítulos del libro ${e2(anio)} · ${caps.length}`, `<div class="pp-caps">${caps.map((c) => `<button type="button" class="pp-capb ${c.t === b.cap ? 'on' : ''}" data-p-cap="${e2(c.t)}"><span>${e2(c.t)}</span><b>${c.n}</b></button>`).join('')}</div>
+    ${sel ? `<div class="pp-subs">${sel.subs.map(([f, n]) => `<button type="button" class="pp-subb ${f === b.fam ? 'on' : ''}" data-p-fam="${e2(f || '')}">${e2(f || 'Sin subcapítulo')} <b>${n}</b></button>`).join('')}</div>` : ''}
+    <p class="muted small pp-nota">Precios de obra nueva sin costes indirectos (notas del libro): en reparación o reforma aplica el ajuste por condiciones de ejecución; los gastos generales y el beneficio industrial van al final del presupuesto.</p>`,
+    b.cap ? `<button class="btn sm" type="button" data-p-cap="">Todos</button>` : '', true);
 }
 function baseR4(ps) {
   const ed = perm('precios'), q = sinTildes(ui.base.q), pend = ps.filter((p) => p.precio == null).length;
@@ -343,6 +397,10 @@ function buscarBase() {
   b.res = 'cargando'; pintarBaseRes();
   const params = { q: b.q.trim(), fuente: b.fuente };
   if (b.ref) { if (b.fuente === 'libro') params.anio = Number(b.ref); else params.fuente_ref = b.ref; }
+  if (b.fuente === 'libro' && b.cap) {
+    params.capitulo = b.cap; if (b.fam) params.familia = b.fam;
+    if (!params.anio) { const anios = (D().partidas_capitulos || []).map((x) => num(x.anio)); if (anios.length) params.anio = Math.max(...anios); }   // el de los botones
+  }
   buscar(params, (res) => { recordar(res); b.res = res; pintarBaseRes(); });
 }
 const pintarBaseRes = () => { const el = $('pp-base-res'); if (el) el.innerHTML = resultadosHTML(ui.base.res, false); };
@@ -351,29 +409,45 @@ const pintarBaseRes = () => { const el = $('pp-base-res'); if (el) el.innerHTML 
 function vistaImportar() {
   const m = ui.imp.med, l = ui.imp.lib;
   return `<div class="grid g-2 pp-imp">
-    ${perm('presupuestos') ? panel('Mediciones del arquitecto, aparejador o ingeniero', `<p class="muted" style="margin:0 0 10px">Excel con el formato de R4 (Cod · Ud · CONCEPTO · Uds · Long · Anchura · Alto · Med Parcial · Med Total · Precio), .xlsx, o <b>.bc3</b> (Presto, Arquímedes, TCQ…). Se crea un presupuesto con la serie <b class="mono">${e2(D().serie_siguiente || 'R4-AANNN')}</b>, sus capítulos, partidas y mediciones.</p>
-      <div class="row pp-file"><input type="file" id="p-imp-med-file" accept=".xls,.xlsx,.bc3,.csv,.txt" aria-label="Archivo de mediciones"><span class="muted small">o pega las filas copiadas del Excel:</span></div>
+    ${perm('presupuestos') ? panel('Mediciones del arquitecto, aparejador o ingeniero', `<p class="muted" style="margin:0 0 10px"><b>.bc3</b> (Presto, Arquímedes, TCQ…; también dentro de un .zip), <b>.pzh</b> de Presto, <b>PDF</b> de mediciones o Excel (formato R4: Cod · Ud · CONCEPTO · Uds · Long · Anchura · Alto · Med Parcial · Med Total · Precio). Se pueden <b>convertir a Excel, PDF o BC3</b> y crear el presupuesto con la serie <b class="mono">${e2(D().serie_siguiente || 'R4-AANNN')}</b>, sus capítulos, partidas y mediciones.</p>
+      <div class="row pp-file"><input type="file" id="p-imp-med-file" accept=".bc3,.zip,.pzh,.pdf,.xls,.xlsx,.csv,.txt" aria-label="Archivo de mediciones"><span class="muted small">o pega las filas copiadas del Excel:</span></div>
       <textarea id="p-imp-med-txt" rows="3" placeholder="Cod	Ud	CONCEPTO	Uds	Long	Anchura	Alto	Med Parcial	Med Total	Precio Unit" aria-label="Filas pegadas"></textarea>
       <div class="row" style="margin-top:8px"><button class="btn" type="button" data-p-imp-med-pegar>Leer lo pegado</button>${m ? '<button class="btn" type="button" data-p-imp-reset="med">Empezar de nuevo</button>' : ''}</div>
       ${m ? previaMed(m) : ''}`, m && m.datos ? pill(m.nombre, 'info') : '') : ''}
-    ${perm('precios') ? panel('Libro de precios de la construcción · base R4', `<p class="muted" style="margin:0 0 10px">Carga cada año la nueva edición del libro (BC3 o Excel con columnas Código · Descripción · Ud · Precio), o las partidas propias de R4.</p>
+    ${perm('precios') ? panel('Libro de precios de la construcción · base R4', `<p class="muted" style="margin:0 0 10px">Carga cada año la nueva edición del libro (BC3 o Excel con columnas Código · Descripción · Ud · Precio, y si las tiene Capítulo · Subcapítulo · Mano de obra · Materiales · Maquinaria · Medios auxiliares · Descompuesto), o las partidas propias de R4. El libro del COAATMCA se sube tal cual en <b>PDF</b>: se leen solo los capítulos, subcapítulos y partidas con su desglose (sin publicidad ni notas).</p>
       <div class="pp-dest">${segs('p-lib-dest', (l && l.destino) || 'libro', [['libro', 'Libro de la construcción'], ['r4', 'Base R4 propia']])}</div>
       ${((l && l.destino) || 'libro') === 'libro' ? `<div class="pp-datos pp-lib">
         <label>Año de la edición<input id="p-lib-anio" value="${e2((l && l.anio) || new Date().getFullYear())}" inputmode="numeric" maxlength="4"></label>
         <label class="w2">Nombre<input id="p-lib-ref" value="${e2((l && l.ref) || 'Libro de precios de la construcción ' + ((l && l.anio) || new Date().getFullYear()))}" maxlength="120"></label>
         <label class="pp-check w3"><input type="checkbox" id="p-lib-desact" ${!l || l.desactivar !== false ? 'checked' : ''}> Archivar las ediciones anteriores (siguen consultables)</label></div>` : ''}
-      <div class="row pp-file"><input type="file" id="p-imp-lib-file" accept=".bc3,.xls,.xlsx,.csv,.txt" aria-label="Archivo del libro de precios"><span class="muted small">o pega las filas:</span></div>
+      <div class="row pp-file"><input type="file" id="p-imp-lib-file" accept=".pdf,.bc3,.xls,.xlsx,.csv,.txt" aria-label="Archivo del libro de precios"><span class="muted small">o pega las filas:</span></div>
       <textarea id="p-imp-lib-txt" rows="3" placeholder="Código	Descripción	Ud	Precio" aria-label="Partidas pegadas"></textarea>
       <div class="row" style="margin-top:8px"><button class="btn" type="button" data-p-imp-lib-pegar>Leer lo pegado</button>${l && l.partidas ? '<button class="btn" type="button" data-p-imp-reset="lib">Empezar de nuevo</button>' : ''}</div>
       ${l ? previaLib(l) : ''}`) : ''}</div>`;
 }
+// Obra de Presto en formato propio (.pzh…): no hay norma publicada → cómo pedir el BC3 (texto listo para copiar y mandar)
+const MSG_BC3 = (n) => `Hola. Para preparar el presupuesto necesitamos las mediciones en formato BC3 (FIEBDC-3), que es el estándar de intercambio. En Presto: Archivo → Exportar → FIEBDC-3 (BC3), versión 2012 o posterior. Si no fuera posible, nos vale el PDF de mediciones o un Excel. El archivo que tenemos es «${n}». Gracias.`;
+function guiaPresto(m) {
+  return `<div class="callout pp-presto" role="status">${pill('Formato de Presto', 'warn')} <b>${e2(m.nombre)}</b> es una obra guardada en el formato propio de Presto (binario, sin especificación pública): la plataforma todavía no la lee directamente.
+    <ol class="pp-pasos"><li>Pide al arquitecto el <b>BC3</b>: en Presto, <i>Archivo → Exportar → FIEBDC-3 (BC3)</i>. Entra aquí tal cual (o dentro de un .zip).</li><li>O que te mande el <b>PDF de mediciones</b> o un <b>Excel</b>: también entran aquí.</li><li>Si nadie tiene Presto a mano, un visor de obras de Presto puede guardarla en BC3 (ojo: es subir la obra del cliente a un servicio externo).</li></ol>
+    <label class="pp-larga">Mensaje para el arquitecto<textarea id="p-msg-bc3" rows="4" readonly>${e2(MSG_BC3(m.nombre))}</textarea></label>
+    <div class="row"><button class="btn sm" type="button" data-p-copiar-msg>Copiar mensaje</button></div></div>`;
+}
 function previaMed(m) {
+  if (m.progreso && !m.datos && !m.error) return `<p class="pp-prog" id="p-med-prog" role="status">${e2(m.progreso)}</p>`;
+  if (m.presto) return guiaPresto(m);
   if (m.error) return `<div class="callout">${pill('No se pudo leer', 'crit')} ${e2(m.error)}</div>`;
   const d = m.datos, ps = d.capitulos.flatMap((c) => c.partidas), nmed = ps.reduce((a, p) => a + p.mediciones.length, 0);
-  const pem = ps.reduce((a, p) => a + r2(num(p.cantidad) * num(p.precio)), 0), conPrecio = ps.filter((p) => num(p.precio)).length;
+  const pem = ps.reduce((a, p) => a + r2(num(p.cantidad) * r2(num(p.precio))), 0), conPrecio = ps.filter((p) => num(p.precio)).length;
+  // topes de un presupuesto (lib/gestion.js): se puede convertir igual, pero no crear
+  const grande = d.capitulos.length > 400 ? `${d.capitulos.length} capítulos y subcapítulos (máx. 400)` : ps.length > 1500 ? `${ps.length} partidas (máx. 1.500)` : nmed > 20000 ? `${nmed} líneas de medición (máx. 20.000)` : '';
+  const nums = new Map(); d.capitulos.forEach((c) => nums.set(c.numero, (nums.get(c.numero) || 0) + 1));
+  const rep = [...nums].filter(([, n]) => n > 1).map(([k]) => k), avisos = [...(rep.length ? [`Capítulo repetido: ${rep.join(', ')} (revisa si el archivo lo parte en dos)`] : []), ...(d.avisos || [])];
   return `<div class="kpis kpis-mini pp-kpis"><div class="kpi"><span class="l">Capítulos</span><span class="v">${d.capitulos.length}</span></div><div class="kpi"><span class="l">Partidas</span><span class="v">${ps.length}</span></div><div class="kpi"><span class="l">Líneas de medición</span><span class="v">${nmed}</span></div><div class="kpi"><span class="l">Con precio</span><span class="v">${conPrecio}</span><span class="d">${pem ? eur.format(pem) + ' PEM' : 'precios por poner'}</span></div></div>
     <div class="tbl-wrap"><table class="pp-tbl"><thead><tr><th>Capítulo</th><th class="n">Partidas</th><th class="n">Importe</th></tr></thead><tbody>${d.capitulos.map((c) => `<tr><td><span class="mono">${e2(c.numero)}</span> ${e2(c.titulo)}${c.faltas ? `<div class="muted small">Falta: ${e2(c.faltas.replace(/\n/g, ', '))}</div>` : ''}</td><td class="n">${c.partidas.length}</td><td class="n mono">${fE(c.partidas.reduce((a, p) => a + r2(num(p.cantidad) * num(p.precio)), 0))}</td></tr>`).join('')}</tbody></table></div>
-    ${d.avisos && d.avisos.length ? `<p class="muted small">${d.avisos.length} aviso${d.avisos.length > 1 ? 's' : ''}: ${e2(d.avisos.slice(0, 3).join(' · '))}</p>` : ''}
+    ${avisos.length ? `<details class="callout pp-avisos"${avisos.length <= 3 ? ' open' : ''}><summary>${pill(avisos.length + ' aviso' + (avisos.length > 1 ? 's' : ''), 'warn')} Revísalos antes de crear el presupuesto: ${e2(avisos[0].slice(0, 120))}</summary><ul>${avisos.slice(0, 60).map((a) => `<li>${e2(a)}</li>`).join('')}${avisos.length > 60 ? `<li>… y ${avisos.length - 60} más</li>` : ''}</ul></details>` : ''}
+    ${grande ? `<div class="callout">${pill('Demasiado grande', 'crit')} Tiene ${e2(grande)}: se puede convertir a Excel, PDF o BC3, pero no crear un presupuesto. Pide al técnico la parte que toca a R4.</div>` : ''}
+    <div class="row pp-conv"><span class="muted small">Convertir ${e2(({ bc3: 'el BC3', pdf: 'el PDF', xls: 'el Excel' })[m.origen] || 'las mediciones')}${m.dentro ? ' (' + e2(m.dentro) + ')' : ''}:</span><button class="btn sm" type="button" data-p-conv="xlsx">Excel R4</button><button class="btn sm" type="button" data-p-conv="pdf">PDF</button><button class="btn sm" type="button" data-p-conv="bc3">BC3</button></div>
     <form id="p-imp-med-form" class="pp-datos pp-impform">
       <label class="w2">Obra / trabajo<input name="titulo" required maxlength="200" value="${e2(m.titulo ?? d.obra ?? '')}"></label>
       <label>Cliente<select name="cliente_id">${clienteOpts(m.cliente_id || '')}</select></label>
@@ -382,49 +456,103 @@ function previaMed(m) {
       <label class="w2">Ubicación<input name="ubicacion" maxlength="200" value="${e2(m.ubicacion || '')}"></label>
       <label>Nº<input value="${e2(D().serie_siguiente || '')}" disabled class="mono"></label>
       <label class="pp-check w3"><input type="checkbox" name="registrar" checked> Guardar estas partidas en la base «Proyecto» de ese cliente (para reutilizarlas)</label>
-      <div class="w3 row"><button class="btn primary" type="submit" ${ui.busy ? 'disabled' : ''}>${ui.busy ? 'Creando…' : 'Crear presupuesto ' + e2(D().serie_siguiente || '')}</button></div></form>`;
+      <div class="w3 row"><button class="btn primary" type="submit" ${ui.busy || grande ? 'disabled' : ''}>${ui.busy ? 'Creando…' : 'Crear presupuesto ' + e2(D().serie_siguiente || '')}</button></div></form>`;
 }
 function previaLib(l) {
   if (l.error) return `<div class="callout">${pill('No se pudo leer', 'crit')} ${e2(l.error)}</div>`;
-  if (!l.partidas) return '';
-  const sp = l.partidas.filter((p) => p.precio == null).length;
-  return `<p style="margin:12px 0 6px"><b>${l.partidas.length}</b> partidas leídas de <b>${e2(l.nombre)}</b>${sp ? ` · ${sp} sin precio` : ''}.</p>
-    <div class="tbl-wrap"><table class="pp-tbl"><thead><tr><th>Código</th><th>Descripción</th><th>Ud</th><th class="n">Precio</th></tr></thead><tbody>${l.partidas.slice(0, 12).map((p) => `<tr><td class="mono small">${e2(p.codigo)}</td><td>${e2(p.descripcion)}${p.familia ? `<div class="muted small">${e2(p.familia)}</div>` : ''}</td><td>${e2(p.unidad)}</td><td class="n mono">${p.precio == null ? '—' : fN(p.precio)}</td></tr>`).join('')}</tbody></table></div>
+  if (!l.partidas) return l.progreso ? `<p class="pp-prog" id="p-lib-prog" role="status">${e2(l.progreso)}</p>` : '';
+  const pdf = l.pdf ? `<p class="muted small" style="margin:8px 0 0">PDF de ${l.pdf.paginas} páginas: ${l.pdf.capitulos} capítulos y ${l.pdf.subcapitulos} subcapítulos; publicidad, índices y notas descartados.${l.pdf.avisos.length ? ' Avisos: ' + e2(l.pdf.avisos.slice(0, 4).join(' · ')) + (l.pdf.avisos.length > 4 ? '…' : '') : ''}</p>` : '';
+  const sp = l.partidas.filter((p) => p.precio == null).length, cd = l.partidas.filter(tieneDesglose).length, caps = new Set(l.partidas.map((p) => p.capitulo).filter(Boolean)).size;
+  return `<p style="margin:12px 0 6px"><b>${l.partidas.length}</b> partidas leídas de <b>${e2(l.nombre)}</b>${caps ? ` · ${caps} capítulos y ${new Set(l.partidas.map((p) => p.capitulo + '›' + p.familia)).size} subcapítulos` : ''}${cd ? ` · <b>${cd}</b> con desglose (mano de obra, materiales…)` : ''}${sp ? ` · ${sp} sin precio` : ''}.</p>
+    <div class="tbl-wrap"><table class="pp-tbl"><thead><tr><th>Código</th><th>Descripción</th><th>Ud</th><th class="n">Precio</th></tr></thead><tbody>${l.partidas.slice(0, 12).map((p) => `<tr><td class="mono small">${e2(p.codigo)}</td><td>${e2(p.descripcion)}${p.capitulo || p.familia ? `<div class="muted small">${e2([p.capitulo, p.familia].filter(Boolean).join(' › '))}</div>` : ''}${tieneDesglose(p) ? `<div class="muted small">${e2(resumenDesglose(desgloseDe(p)))}</div>` : ''}</td><td>${e2(p.unidad)}</td><td class="n mono">${p.precio == null ? '—' : fN(p.precio)}</td></tr>`).join('')}</tbody></table></div>
     ${l.partidas.length > 12 ? `<p class="muted small">… y ${l.partidas.length - 12} más.</p>` : ''}
+    ${pdf}
     <div class="row" style="margin-top:10px"><button class="btn primary" type="button" data-p-imp-lib-ok ${ui.busy ? 'disabled' : ''}>${ui.busy ? (l.progreso || 'Importando…') : `Importar ${l.partidas.length} partidas ${l.destino === 'r4' ? 'a la base R4' : 'al libro ' + e2(l.anio || '')}`}</button></div>`;
 }
 async function leerMed(file, texto) {
-  const X = XLS(); ui.imp.med = { nombre: file ? file.name : 'texto pegado' };
+  const X = XLS(), m = ui.imp.med = { nombre: file ? file.name : 'texto pegado' };
   try {
     let datos;
-    if (file) { const a = await X.abrir(file); datos = a.tipo === 'bc3' ? a.datos : X.mediciones(a.filas); ui.imp.med.origen = a.tipo === 'bc3' ? 'bc3' : 'xls'; }
-    else { datos = X.mediciones(X.pegado(texto)); ui.imp.med.origen = 'xls'; }
+    if (file && (/\.pdf$/i.test(file.name || '') || file.type === 'application/pdf')) {
+      // mediciones en PDF (Presto, Arquímedes, TCQ…): pdf.js en el navegador, columnas por la cabecera de la tabla
+      if (!window.R4MEDPDF) throw new Error('falta el lector de PDF (mediciones-pdf.js)');
+      m.progreso = 'Leyendo el PDF…'; render();
+      datos = await window.R4MEDPDF.desdeArchivo(file, (n, tot) => { m.progreso = `Leyendo página ${n} de ${tot}`; const el = $('p-med-prog'); if (el) el.textContent = m.progreso; });
+      m.progreso = null; m.origen = 'pdf';
+      if (!datos.capitulos.some((c) => c.partidas.length)) throw new Error('no se reconocen partidas en el PDF: hace falta la tabla de mediciones con su cabecera (Uds · Longitud · Anchura · Altura · Parcial · Cantidad…). ' + (datos.avisos[0] || ''));
+    } else if (file) { const a = await X.abrir(file); datos = a.tipo === 'bc3' ? a.datos : X.mediciones(a.filas); m.origen = a.tipo === 'bc3' ? 'bc3' : 'xls'; if (a.dentro) m.dentro = a.dentro; }
+    else { datos = X.mediciones(X.pegado(texto)); m.origen = 'xls'; }
     const n = datos.capitulos.reduce((a, c) => a + c.partidas.length, 0);
     if (!n) throw new Error('no se reconocen partidas. ¿Tiene las columnas Cod · Ud · CONCEPTO y filas «CAPITULO n»?');
     datos.capitulos = datos.capitulos.filter((c) => c.partidas.length || c.memoria || c.titulo);
-    ui.imp.med.datos = datos;
-  } catch (e) { ui.imp.med.error = e.message || String(e); }
+    m.datos = datos;
+  } catch (e) { m.progreso = null; if (e && e.codigo === 'presto') m.presto = true; m.error = e.message || String(e); }
   render();
 }
 async function leerLib(file, texto) {
   const X = XLS(), l = ui.imp.lib = Object.assign(ui.imp.lib || {}, { nombre: file ? file.name : 'texto pegado', partidas: null, error: null });
   try {
     let ps;
-    if (file) { const a = await X.abrir(file); ps = a.tipo === 'bc3' ? a.datos.partidas : X.libro(a.filas); }
-    else ps = X.libro(X.pegado(texto));
-    if (!ps.length) throw new Error('no se reconocen partidas: hace falta una fila de cabecera con «Código» y «Descripción» (o un .bc3).');
+    if (file && (/\.pdf$/i.test(file.name || '') || file.type === 'application/pdf')) {
+      // Libro en PDF (COAATMCA): lo lee el navegador con pdf.js · solo capítulos, subcapítulos y partidas con su descompuesto
+      if (!window.R4LIBRO) throw new Error('falta el lector de PDF (libro-pdf.js)');
+      l.progreso = 'Leyendo el PDF…'; render();
+      const r = await window.R4LIBRO.desdeArchivo(file, (n, tot, np) => { if (n % 10 === 0 || n === tot) { l.progreso = `Leyendo página ${n} de ${tot} · ${np} partidas`; const el = $('p-lib-prog'); if (el) el.textContent = l.progreso; } });
+      l.progreso = null; ps = r.partidas;
+      if (r.anio) l.anio = r.anio; if (r.fuente_ref) l.ref = r.fuente_ref;
+      l.pdf = { capitulos: r.capitulos.length, subcapitulos: r.capitulos.reduce((a, c) => a + c.subcapitulos.length, 0), paginas: r.paginas, avisos: r.avisos };
+      if (!ps.length) throw new Error('no se reconocen partidas en el PDF: ¿es el libro de precios con precios descompuestos (código · ud · descripción · precio)?');
+    } else {
+      l.pdf = null;
+      if (file) { const a = await X.abrir(file); ps = a.tipo === 'bc3' ? a.datos.partidas : X.libro(a.filas); }
+      else ps = X.libro(X.pegado(texto));
+      if (!ps.length) throw new Error('no se reconocen partidas: hace falta una fila de cabecera con «Código» y «Descripción» (o un .bc3 o el PDF del libro).');
+    }
     l.partidas = ps;
-  } catch (e) { l.error = e.message || String(e); }
+  } catch (e) { l.error = e.message || String(e); l.progreso = null; }
   render();
+}
+// Mediciones leídas → presupuesto normalizado (sin guardar): sirve para crearlo y para convertirlo a Excel, PDF o BC3
+// conv: conversión fiel al archivo del técnico (GG/BI/IVA/baja del ~K del BC3 si los trae; si no, solo PEM) · sin conv: presupuesto R4 (GG/BI de Ajustes)
+function presDesdeMed(m, fd, conv) {
+  const d = m.datos, v = (k, def) => (fd ? String(fd.get(k) || '').trim() : def), k = conv ? d.k || null : null;
+  const pcts = conv ? { gg_pct: k ? k.gg : 0, bi_pct: k ? k.bi : 0, iva_pct: k && k.iva != null ? k.iva : 0, ajuste_pct: k && k.baja ? -k.baja : 0, condiciones: '' }
+    : { gg_pct: cfgN('presupuesto_gg', 0), bi_pct: cfgN('presupuesto_bi', 0), iva_pct: cfgN('presupuesto_iva', 21), condiciones: cfg('presupuesto_condiciones', '') };
+  const x = normalizar({ codigo: '', titulo: v('titulo', m.titulo ?? d.obra ?? ''), cliente_id: fd ? fd.get('cliente_id') || '' : '', cabecera: v('cabecera', d.cabecera || 'MEDICIONES'), autor: v('autor', ''),
+    ubicacion: v('ubicacion', ''), origen: m.origen || 'xls', ...pcts,
+    validez_dias: cfgN('presupuesto_validez', 30), notas: 'Importado de ' + m.nombre,
+    capitulos: d.capitulos.map((c) => ({ numero: c.numero, titulo: c.titulo, memoria: c.memoria, faltas: c.faltas, lineas: c.partidas.map((p) => ({ codigo: p.codigo, descripcion: p.descripcion, descripcion_larga: p.descripcion_larga,
+      unidad: p.unidad, cantidad: p.cantidad, precio: conv ? num(p.precio) : r2(num(p.precio)), mediciones: p.mediciones,
+      desglose: tieneDesglose(p) ? { ...desgloseDe(p), fuente: ('Mediciones · ' + m.nombre).slice(0, 120) } : null })) })) });
+  if (conv) { x.ajuste_pct = pcts.ajuste_pct; x.conv = { origen: String(m.dentro || m.nombre || ''), k: !!k }; }
+  return x;
+}
+const nombreArchivo = (s, ext) => (String(s || 'mediciones').replace(/\.(bc3|pdf|xlsx?|zip|pzh|csv|txt)$/i, '').replace(/[^\p{L}\p{N} ._-]+/gu, '-').replace(/\s+/g, ' ').trim().slice(0, 80) || 'mediciones') + '.' + ext;
+function descargar(bytes, nombre, tipo) {
+  const url = URL.createObjectURL(new Blob([bytes], { type: tipo })), a = document.createElement('a');
+  a.href = url; a.download = nombre; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
+// Convertir: Excel con el formato de R4 (se puede volver a importar), BC3 (FIEBDC-3, precio directo) o PDF (documento R4 con mediciones)
+async function convertir(x, como, base) {
+  const X = XLS();
+  if (ui.convirtiendo) return; ui.convirtiendo = true; toast('Generando ' + ({ xlsx: 'el Excel', bc3: 'el BC3', pdf: 'el documento' })[como] + '…');
+  await new Promise((r) => setTimeout(r, 40));   // que se pinte el aviso antes del trabajo pesado
+  try {
+    const t = totalesPres(x); if (x.conv && !x.conv.k) t.soloPEM = true;   // sin ~K en el archivo: solo PEM (no se inventan GG/BI/IVA)
+    if (como === 'xlsx') { descargar(await X.comprimirZip(X.xlsxR4(x, t)), nombreArchivo(base, 'xlsx'), 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'); toast('Excel descargado: ' + nombreArchivo(base, 'xlsx')); return; }
+    if (como === 'bc3') { descargar(X.bc3Escribir(x), nombreArchivo(base, 'bc3'), 'application/octet-stream'); toast('BC3 descargado: ' + nombreArchivo(base, 'bc3')); return; }
+    const sinPrecios = !x.capitulos.some((c) => c.lineas.some((l) => num(l.precio)));
+    ui.doc = JSON.parse(JSON.stringify(x)); if (!ui.doc.empresa) ui.doc.empresa = empresaCfg();
+    if (!ui.docOptPrev) ui.docOptPrev = { ...ui.docOpt };   // al cerrar se vuelve a las opciones de siempre
+    ui.docOpt = Object.assign({}, ui.docOpt, { med: true, larga: true, soloMed: sinPrecios, conv: x.conv || null }); pintarDoc();
+  } catch (e) { toast('No se pudo convertir: ' + (e.message || e)); }
+  finally { ui.convirtiendo = false; }
 }
 async function crearDesdeMed(fd) {
   const m = ui.imp.med; if (!m || !m.datos || ui.busy) return;
   if (ui.sucio && editable()) { ui.tab = 'lista'; ui.pendiente = () => { ui.tab = 'importar'; render(); }; render(); toast('Antes de crear otro presupuesto, guarda o descarta los cambios de ' + ui.draft.codigo + '.'); return; }
   const d = m.datos;
-  const x = normalizar({ codigo: '', titulo: String(fd.get('titulo') || '').trim(), cliente_id: fd.get('cliente_id') || '', cabecera: String(fd.get('cabecera') || '').trim(), autor: String(fd.get('autor') || '').trim(),
-    ubicacion: String(fd.get('ubicacion') || '').trim(), origen: m.origen || 'xls', condiciones: cfg('presupuesto_condiciones', ''), gg_pct: cfgN('presupuesto_gg', 0), bi_pct: cfgN('presupuesto_bi', 0), iva_pct: cfgN('presupuesto_iva', 21),
-    validez_dias: cfgN('presupuesto_validez', 30), notas: 'Importado de ' + m.nombre,
-    capitulos: d.capitulos.map((c) => ({ numero: c.numero, titulo: c.titulo, memoria: c.memoria, faltas: c.faltas, lineas: c.partidas.map((p) => ({ codigo: p.codigo, descripcion: p.descripcion, descripcion_larga: p.descripcion_larga, unidad: p.unidad, cantidad: p.cantidad, precio: p.precio || 0, mediciones: p.mediciones })) })) });
+  const x = presDesdeMed(m, fd);
   if (!x.titulo) { toast('Pon el título de la obra.'); return; }
   x.registrar_partidas = fd.get('registrar') === 'on';
   ui.busy = true; render();
@@ -435,9 +563,18 @@ async function crearDesdeMed(fd) {
     await abrir(r.id);
   } catch (e) { ui.busy = false; toast('No se pudo crear: ' + e.message); render(); }
 }
+const LOTE = 250, LOTE_BYTES = 1.5e6;   // partidas por petición: como mucho 250 y ~1,5 MB (límite de Vercel 4,5 MB)
+// Parte una lista en lotes por número y por tamaño (JSON) para no pasar del límite del cuerpo de la petición
+function lotes(items, max = LOTE, bytes = LOTE_BYTES) {
+  const out = []; let cur = [], tam = 0;
+  for (const it of items) { const t = JSON.stringify(it).length + 1; if (cur.length && (cur.length >= max || tam + t > bytes)) { out.push(cur); cur = []; tam = 0; } cur.push(it); tam += t; }
+  if (cur.length) out.push(cur); return out;
+}
 async function importarLib() {
   const l = ui.imp.lib; if (!l || !l.partidas || ui.busy) return;
   const destino = l.destino || 'libro';
+  // el libro en PDF (miles de partidas con descompuesto) va siempre al «Libro de la construcción», no a la base R4 propia
+  if (l.pdf && destino !== 'libro') { toast('El libro de precios en PDF se importa como «Libro de la construcción». Elige ese destino.'); return; }
   const anio = Number(($('p-lib-anio') || {}).value || l.anio || new Date().getFullYear());
   if (destino === 'libro' && !(anio >= 1990 && anio <= 2100)) { toast('Año de la edición no válido.'); return; }
   const ref = String(($('p-lib-ref') || {}).value || '').trim() || 'Libro de precios de la construcción ' + anio;
@@ -445,11 +582,13 @@ async function importarLib() {
   Object.assign(l, { anio, ref, desactivar: desact });
   ui.busy = true; let nuevas = 0, act2 = 0;
   try {
-    for (let i = 0; i < l.partidas.length; i += 400) {
-      l.progreso = `Importando ${Math.min(i + 400, l.partidas.length)} de ${l.partidas.length}…`; render();
-      const lote = l.partidas.slice(i, i + 400).map((p) => limpia({ codigo: p.codigo, descripcion: p.descripcion, descripcion_larga: p.descripcion_larga || undefined, unidad: p.unidad, precio: p.precio == null ? undefined : p.precio, familia: p.familia || undefined }));
+    const todas = l.partidas.map((p) => limpia({ codigo: p.codigo, descripcion: p.descripcion, descripcion_larga: p.descripcion_larga || undefined, unidad: p.unidad, precio: p.precio == null ? undefined : p.precio, familia: p.familia || undefined,
+      capitulo: p.capitulo, precio_mo: p.precio_mo, precio_mat: p.precio_mat, precio_maq: p.precio_maq, precio_aux: p.precio_aux, horas_mo: p.horas_mo, descompuesto: p.descompuesto && p.descompuesto.length ? p.descompuesto : undefined }));
+    const ls = lotes(todas); let hechas = 0;
+    for (let i = 0; i < ls.length; i++) {
+      hechas += ls[i].length; l.progreso = `Importando ${hechas} de ${todas.length}…`; render();
       const r = await llamar(limpia({ op: 'partidas_importar', fuente: destino, anio: destino === 'libro' ? anio : undefined, fuente_ref: destino === 'libro' ? ref : undefined,
-        desactivar_anteriores: destino === 'libro' && desact && i + 400 >= l.partidas.length ? true : undefined, partidas: lote }));
+        desactivar_anteriores: destino === 'libro' && desact && i === ls.length - 1 ? true : undefined, partidas: ls[i] }));
       nuevas += num(r.nuevas); act2 += num(r.actualizadas);
     }
     ui.busy = false; ui.imp.lib = { destino };
@@ -497,18 +636,21 @@ function capsTop(caps) {
   return tops;
 }
 function docHTML(p, o) {
-  const emp = p.empresa || empresaCfg(), t = totalesPres(p), med = o.med, cols = med ? 11 : 6;
+  const emp = p.empresa || empresaCfg(), t = totalesPres(p), sm = !!o.soloMed, med = o.med || sm, cols = sm ? 9 : med ? 11 : 6;   // sm: solo mediciones (sin precios)
+  const cv = o.conv || null, soloPEM = cv && !cv.k;   // cv: conversión del archivo del técnico (sin membrete, validez, condiciones ni firmas de R4)
   const caps = p.capitulos, tops = capsTop(caps);
   const cliente = [p.cliente_nombre, p.cliente_empresa && p.cliente_empresa !== p.cliente_nombre ? p.cliente_empresa : ''].filter(Boolean).join(' · ');
-  const th = med ? '<th class="c">Código</th><th>Ud</th><th>Descripción</th><th class="n">Uds</th><th class="n">Long.</th><th class="n">Anch.</th><th class="n">Alto</th><th class="n">Parcial</th><th class="n">Cantidad</th><th class="n">Precio</th><th class="n">Importe</th>'
+  const th = med ? '<th class="c">Código</th><th>Ud</th><th>Descripción</th><th class="n">Uds</th><th class="n">Long.</th><th class="n">Anch.</th><th class="n">Alto</th><th class="n">Parcial</th><th class="n">Cantidad</th>' + (sm ? '' : '<th class="n">Precio</th><th class="n">Importe</th>')
     : '<th class="c">Código</th><th>Ud</th><th>Descripción</th><th class="n">Cantidad</th><th class="n">Precio</th><th class="n">Importe</th>';
   const span = med ? 6 : 1;
   const partida = (l) => {
-    const filas = [`<tr class="p-cab"><td class="c">${e2(l.codigo)}</td><td>${e2(l.unidad)}</td><td colspan="${span}"><b>${e2(l.descripcion)}</b></td>${med ? '<td></td><td></td><td></td>' : `<td class="n">${fN(l.cantidad)}</td><td class="n">${l.precio ? fN(l.precio) : '—'}</td><td class="n">${fN(importe(l))}</td>`}</tr>`];
-    if (o.larga && l.descripcion_larga) filas.push(`<tr class="p-larga"><td></td><td></td><td colspan="${span}">${br(l.descripcion_larga)}</td>${med ? '<td></td><td></td><td></td>' : '<td></td><td></td><td></td>'}</tr>`);
+    const filas = [`<tr class="p-cab"><td class="c">${e2(l.codigo)}</td><td>${e2(l.unidad)}</td><td colspan="${span}"><b>${e2(l.descripcion)}</b></td>${med ? (sm ? '<td></td>' : '<td></td><td></td><td></td>') : `<td class="n">${fN(l.cantidad)}</td><td class="n">${l.precio ? fN(l.precio) : '—'}</td><td class="n">${fN(importe(l))}</td>`}</tr>`];
+    const larga = restoTexto(l.descripcion, l.descripcion_larga);
+    if (o.larga && larga) filas.push(`<tr class="p-larga"><td></td><td></td><td colspan="${span}">${br(larga)}</td>${sm ? '<td></td>' : '<td></td><td></td><td></td>'}</tr>`);
     if (med) {
-      l.mediciones.forEach((m) => { const pa = parcial(m); filas.push(`<tr class="p-med"><td></td><td></td><td>${e2(m.t || '')}</td><td class="n">${m.pct != null ? fQ(m.pct) + ' %' : fQ(m.n)}</td><td class="n">${fQ(m.l)}</td><td class="n">${fQ(m.a)}</td><td class="n">${fQ(m.h)}</td><td class="n">${pa == null ? '' : fN(pa)}</td><td></td><td></td><td></td></tr>`); });
-      filas.push(`<tr class="p-tot"><td></td><td></td><td colspan="6"></td><td class="n">${fN(l.cantidad)}</td><td class="n">${l.precio ? fN(l.precio) : '—'}</td><td class="n"><b>${fN(importe(l))}</b></td></tr>`);
+      l.mediciones.forEach((m) => { const pa = parcial(m); filas.push(`<tr class="p-med"><td></td><td></td><td>${e2(m.t || '')}</td><td class="n">${m.pct != null ? fQ(m.pct) + ' %' : fQ(m.n)}</td><td class="n">${fQ(m.l)}</td><td class="n">${fQ(m.a)}</td><td class="n">${fQ(m.h)}</td><td class="n">${pa == null ? '' : fN(pa)}</td><td></td>${sm ? '' : '<td></td><td></td>'}</tr>`); });
+      filas.push(sm ? `<tr class="p-tot"><td></td><td></td><td colspan="6"></td><td class="n"><b>${fN(l.cantidad)}</b></td></tr>`
+        : `<tr class="p-tot"><td></td><td></td><td colspan="6"></td><td class="n">${fN(l.cantidad)}</td><td class="n">${l.precio ? fN(l.precio) : '—'}</td><td class="n"><b>${fN(importe(l))}</b></td></tr>`);
     }
     return `<tbody class="partida${filas.length <= 12 ? ' corta' : ''}">${filas.join('')}</tbody>`;
   };
@@ -516,46 +658,47 @@ function docHTML(p, o) {
     const n = nivel(c.numero), sig = caps[i + 1];
     cuerpo += `<section class="d-cap n${Math.min(n, 3)}"><h2>${n === 1 ? 'CAPÍTULO ' + e2(c.numero) : e2(c.numero) + '.-'} ${e2(c.titulo)}</h2>
       ${c.memoria ? `<p class="d-memo">${br(c.memoria)}</p>` : ''}
-      ${c.lineas.length ? `<table class="d-tbl ${med ? 'con-med' : ''}"><thead><tr>${th}</tr></thead>${c.lineas.map(partida).join('')}<tfoot><tr><td colspan="${cols - 1}">Total ${n === 1 ? 'capítulo ' : ''}${e2(c.numero)} · ${e2(c.titulo)}</td><td class="n">${fN(subCap(c))}</td></tr></tfoot></table>` : ''}
+      ${c.lineas.length ? `<table class="d-tbl ${med ? 'con-med' : ''}"><thead><tr>${th}</tr></thead>${c.lineas.map(partida).join('')}${sm ? '' : `<tfoot><tr><td colspan="${cols - 1}">Total ${n === 1 ? 'capítulo ' : ''}${e2(c.numero)} · ${e2(c.titulo)}</td><td class="n">${fN(subCap(c))}</td></tr></tfoot>`}</table>` : ''}
       ${o.faltas && c.faltas ? `<p class="d-falta"><b>Falta por incluir:</b> ${e2(c.faltas.replace(/\n/g, ' · '))}</p>` : ''}</section>`;
     const top = raizDe(c.numero);
-    if ((!sig || raizDe(sig.numero) !== top) && caps.filter((x) => raizDe(x.numero) === top).length > 1) {
+    if (!sm && (!sig || raizDe(sig.numero) !== top) && caps.filter((x) => raizDe(x.numero) === top).length > 1) {
       const tp = tops.find((x) => x.k === top); cuerpo += `<p class="d-captot">TOTAL CAPÍTULO ${e2(top)} · ${e2(tp.titulo)}<span>${fE(tp.importe)}</span></p>`;
     }
   });
   const cond = String(p.condiciones || cfg('presupuesto_condiciones', '')).split('\n').map((s) => s.trim()).filter(Boolean);
-  return `<header class="d-cab"><img src="assets/r4-logo-ink.svg" alt="R4 Rehabilitación de Estructuras" width="230" height="48">
-      <div class="d-emp"><b>${e2(emp.nombre || 'R4 Rehabilitación de Estructuras')}</b>${emp.cif ? '<br>CIF ' + e2(emp.cif) : ''}${emp.direccion ? '<br>' + e2(emp.direccion) : ''}${emp.telefonos ? '<br>Tel. ' + e2(emp.telefonos) : ''}${emp.email || emp.web ? '<br>' + [emp.email, emp.web].filter(Boolean).map(e2).join(' · ') : ''}</div></header>
-    <div class="d-tit"><div><span class="d-k">PRESUPUESTO</span><span class="d-serie">${e2(p.codigo || 'BORRADOR')}</span></div><div class="d-fecha">${fechaLarga(p.fecha)}<br><span>Validez de la oferta: ${num(p.validez_dias) || 30} días</span></div></div>
+  return `${cv ? `<header class="d-cab d-conv"><div class="d-emp"><b>Conversión de «${e2(cv.origen)}»</b><br>Mismo contenido que el archivo recibido: capítulos, partidas, mediciones y precios del técnico</div></header>`
+    : `<header class="d-cab"><img src="assets/r4-logo-ink.svg" alt="R4 Rehabilitación de Estructuras" width="230" height="48">
+      <div class="d-emp"><b>${e2(emp.nombre || 'R4 Rehabilitación de Estructuras')}</b>${emp.cif ? '<br>CIF ' + e2(emp.cif) : ''}${emp.direccion ? '<br>' + e2(emp.direccion) : ''}${emp.telefonos ? '<br>Tel. ' + e2(emp.telefonos) : ''}${emp.email || emp.web ? '<br>' + [emp.email, emp.web].filter(Boolean).map(e2).join(' · ') : ''}</div></header>`}
+    <div class="d-tit"><div><span class="d-k">${sm ? 'MEDICIONES' : cv ? 'MEDICIONES Y PRESUPUESTO' : 'PRESUPUESTO'}</span><span class="d-serie">${e2(p.codigo || (sm || cv ? '' : 'BORRADOR'))}</span></div><div class="d-fecha">${fechaLarga(p.fecha)}${sm || cv ? '' : `<br><span>Validez de la oferta: ${num(p.validez_dias) || 30} días</span>`}</div></div>
     <dl class="d-datos">${cliente ? `<div><dt>Cliente</dt><dd>${e2(cliente)}</dd></div>` : ''}<div><dt>Obra</dt><dd>${e2(p.titulo)}</dd></div>${p.ubicacion ? `<div><dt>Ubicación</dt><dd>${e2(p.ubicacion)}</dd></div>` : ''}${p.autor ? `<div><dt>Mediciones</dt><dd>${e2(p.autor)}</dd></div>` : ''}</dl>
     ${p.cabecera ? `<h1 class="d-cabecera">${e2(p.cabecera)}</h1>` : ''}
     ${cuerpo}
-    <section class="d-resumen"><h2>RESUMEN DE CAPÍTULOS</h2><table class="d-res"><tbody>${tops.map((x) => `<tr><td>CAP. ${e2(x.k)}</td><td>${e2(x.titulo)}</td><td class="n">${fE(x.importe)}</td><td class="n pc">${t.pem ? fN(x.importe * 100 / t.pem, 1) + ' %' : ''}</td></tr>`).join('')}</tbody></table>
-      <table class="d-tot"><tbody><tr><th>Presupuesto de ejecución material</th><td>${fE(t.pem)}</td></tr>
-        ${t.ajuste ? `<tr><th>${t.ajuste > 0 ? 'Ajuste por condiciones de ejecución' : 'Descuento'} (${fN(p.ajuste_pct, 1)} %)</th><td>${fE(t.ajuste)}</td></tr>` : ''}
+    ${sm ? '' : `<section class="d-resumen"><h2>RESUMEN DE CAPÍTULOS</h2><table class="d-res"><tbody>${tops.map((x) => `<tr><td>CAP. ${e2(x.k)}</td><td>${e2(x.titulo)}</td><td class="n">${fE(x.importe)}</td><td class="n pc">${t.pem ? fN(x.importe * 100 / t.pem, 1) + ' %' : ''}</td></tr>`).join('')}</tbody></table>
+      <table class="d-tot"><tbody><tr${soloPEM ? ' class="total"' : ''}><th>Presupuesto de ejecución material</th><td>${fE(t.pem)}</td></tr>
+        ${soloPEM ? '' : `${t.ajuste ? `<tr><th>${t.ajuste > 0 ? 'Ajuste por condiciones de ejecución' : 'Descuento'} (${fN(p.ajuste_pct, 1)} %)</th><td>${fE(t.ajuste)}</td></tr>` : ''}
         ${t.gg ? `<tr><th>Gastos generales (${fN(p.gg_pct, 1)} %)</th><td>${fE(t.gg)}</td></tr>` : ''}${t.bi ? `<tr><th>Beneficio industrial (${fN(p.bi_pct, 1)} %)</th><td>${fE(t.bi)}</td></tr>` : ''}
-        <tr class="sep"><th>Base imponible</th><td>${fE(t.base)}</td></tr><tr><th>IVA (${fN(p.iva_pct, 0)} %)</th><td>${fE(t.iva)}</td></tr>
-        <tr class="total"><th>TOTAL PRESUPUESTO</th><td>${fE(t.total_con_iva)}</td></tr></tbody></table>
-      <p class="d-letras">Asciende el presente presupuesto a la expresada cantidad de <b>${e2(letrasImporte(t.total_con_iva))}</b> (IVA incluido).</p></section>
-    ${cond.length ? `<section class="d-cond"><h2>CONDICIONES</h2><ol>${cond.map((x) => `<li>${e2(x)}</li>`).join('')}</ol></section>` : ''}
-    <section class="d-firmas"><div><span>Por ${e2(emp.nombre || 'R4 Rehabilitación de Estructuras')}</span></div><div><span>Conforme, el cliente</span><small>Nombre, DNI y fecha</small></div></section>
-    <footer class="d-pie">${e2(emp.nombre || 'R4')} · ${e2(p.codigo || '')} · ${e2(p.titulo)}</footer>`;
+        <tr class="sep"><th>${t.gg || t.bi ? 'Presupuesto de ejecución por contrata' : 'Base imponible'}</th><td>${fE(t.base)}</td></tr><tr><th>IVA (${fN(p.iva_pct, 0)} %)</th><td>${fE(t.iva)}</td></tr>
+        <tr class="total"><th>TOTAL PRESUPUESTO</th><td>${fE(t.total_con_iva)}</td></tr>`}</tbody></table>
+      ${soloPEM ? '<p class="d-letras">El archivo no trae gastos generales, beneficio industrial ni IVA: se indica solo el presupuesto de ejecución material.</p>' : `<p class="d-letras">Asciende el presente presupuesto a la expresada cantidad de <b>${e2(letrasImporte(t.total_con_iva))}</b> (IVA incluido).</p>`}</section>
+    ${!cv && cond.length ? `<section class="d-cond"><h2>CONDICIONES</h2><ol>${cond.map((x) => `<li>${e2(x)}</li>`).join('')}</ol></section>` : ''}
+    ${cv ? '' : `<section class="d-firmas"><div><span>Por ${e2(emp.nombre || 'R4 Rehabilitación de Estructuras')}</span></div><div><span>Conforme, el cliente</span><small>Nombre, DNI y fecha</small></div></section>`}`}
+    <footer class="d-pie">${cv ? 'Conversión · ' + e2(cv.origen) : e2(emp.nombre || 'R4') + ' · ' + e2(p.codigo || '')} · ${e2(p.titulo)}</footer>`;
 }
 function pintarDoc() {
   let el = $('r4-doc');
   if (!el) { el = document.createElement('div'); el.id = 'r4-doc'; el.className = 'r4doc'; el.setAttribute('role', 'dialog'); el.setAttribute('aria-modal', 'true'); el.setAttribute('aria-label', 'Documento del presupuesto'); document.body.appendChild(el); el.addEventListener('click', clickDoc); }
   const p = ui.doc, o = ui.docOpt, cliente = R.esCliente();
   const tog = (k, t) => `<button type="button" class="btn sm" data-pdoc-opt="${k}" aria-pressed="${!!o[k]}">${t}</button>`;
-  el.innerHTML = `<div class="r4doc-bar"><b class="mono">${e2(p.codigo || 'Presupuesto')}</b><span class="r4doc-opt">${tog('med', 'Mediciones')}${tog('larga', 'Texto de partidas')}${cliente ? '' : tog('faltas', 'Notas «Falta»')}</span>
+  el.innerHTML = `<div class="r4doc-bar"><b class="mono">${e2(p.codigo || (o.conv ? 'Conversión' : 'Presupuesto'))}</b><span class="r4doc-opt">${tog('med', 'Mediciones')}${tog('larga', 'Texto de partidas')}${cliente ? '' : tog('faltas', 'Notas «Falta»')}</span>
     <button type="button" class="btn primary" data-pdoc-print>Imprimir / PDF</button><button type="button" class="btn" data-pdoc-close aria-label="Cerrar documento">Cerrar</button></div>
     <div class="r4doc-scroll"><article class="hoja">${docHTML(p, cliente ? { ...o, faltas: false } : o)}</article></div>`;
   let st = $('r4-doc-page'); if (!st) { st = document.createElement('style'); st.id = 'r4-doc-page'; document.head.appendChild(st); }
-  const pie = String(((p.empresa || empresaCfg()).nombre || 'R4') + ' · Presupuesto ' + (p.codigo || '')).replace(/["\\\n]/g, ' ');
+  const pie = String(o.conv ? 'Conversión · ' + (o.conv.origen || '') : ((p.empresa || empresaCfg()).nombre || 'R4') + (o.soloMed ? ' · Mediciones ' : ' · Presupuesto ') + (p.codigo || '')).replace(/["\\\n]/g, ' ');
   st.textContent = `@media print { @page { size: A4; margin: 13mm 11mm 15mm; @bottom-left { content: "${pie}"; font: 7.5pt Arial, sans-serif; color: #6b6b6b; } @bottom-right { content: "Página " counter(page) " de " counter(pages); font: 7.5pt Arial, sans-serif; color: #6b6b6b; } } }`;
   el.hidden = false; document.body.classList.add('con-doc');
   const c = el.querySelector('[data-pdoc-close]'); if (c) c.focus();
 }
-function cerrarDoc() { const el = $('r4-doc'); if (el) el.hidden = true; document.body.classList.remove('con-doc'); ui.doc = null; }
+function cerrarDoc() { const el = $('r4-doc'); if (el) el.hidden = true; document.body.classList.remove('con-doc'); ui.doc = null; if (ui.docOptPrev) { ui.docOpt = ui.docOptPrev; ui.docOptPrev = null; } }
 function clickDoc(e) {
   const b = e.target.closest('[data-pdoc-print],[data-pdoc-close],[data-pdoc-opt]'); if (!b) return;
   if (b.dataset.pdocClose !== undefined) return cerrarDoc();
@@ -563,6 +706,8 @@ function clickDoc(e) {
   ui.docOpt[b.dataset.pdocOpt] = !ui.docOpt[b.dataset.pdocOpt]; const s = $('r4-doc').querySelector('.r4doc-scroll'), y = s ? s.scrollTop : 0; pintarDoc(); const s2 = $('r4-doc').querySelector('.r4doc-scroll'); if (s2) s2.scrollTop = y;
 }
 async function verDoc(id) {
+  if (ui.docOptPrev) { ui.docOpt = ui.docOptPrev; ui.docOptPrev = null; }
+  ui.docOpt.soloMed = false; ui.docOpt.conv = null;
   try { ui.doc = id === undefined || id === '' ? JSON.parse(JSON.stringify(ui.draft)) : normalizar(await obtener(id)); if (!ui.doc) return; if (!ui.doc.empresa) ui.doc.empresa = empresaCfg(); pintarDoc(); }
   catch (e) { toast('No se pudo abrir el documento: ' + e.message); }
 }
@@ -580,7 +725,7 @@ function renumerar() { ui.draft.capitulos.forEach((c) => c.lineas.forEach((l, i)
 function anadirDeBase(ci, p) {
   const c = ui.draft.capitulos[ci]; if (!c || !p) return;
   c.lineas.push({ partida_id: p.id, codigo: c.numero + '.' + (c.lineas.length + 1), descripcion: p.descripcion, descripcion_larga: p.descripcion_larga || '', unidad: p.unidad || 'ud', cantidad: 0, precio: num(p.precio),
-    material_pct: num(p.material_pct), jornadas_ud: num(p.jornadas_ud), mediciones: [], manual: true });
+    material_pct: num(p.material_pct), jornadas_ud: num(p.jornadas_ud), mediciones: [], manual: true, desglose: desgloseDe(p) });
   ui.det.add(ci + '.' + (c.lineas.length - 1)); marcar(); render();
   toast(`Añadida: ${p.descripcion}${p.precio == null ? ' (sin precio: ponlo en el presupuesto)' : ''}. Escribe la cantidad o sus mediciones.`);
   const q = $(`pl-cant-${ci}-${c.lineas.length - 1}`); if (q) q.focus();
@@ -600,13 +745,15 @@ async function copiarAR4(id) {
   const usados = new Set((D().partidas || []).map((x) => String(x.codigo).toUpperCase()));
   const codigo = usados.has(String(p.codigo).toUpperCase()) ? p.codigo + '-R4' : p.codigo;
   try {
-    await llamar(limpia({ op: 'partida_set', codigo: String(codigo).slice(0, 30), descripcion: p.descripcion, descripcion_larga: p.descripcion_larga || undefined, unidad: p.unidad, precio: p.precio == null ? undefined : p.precio, familia: p.familia || undefined }));
+    await llamar(limpia({ op: 'partida_set', codigo: String(codigo).slice(0, 30), descripcion: p.descripcion, descripcion_larga: p.descripcion_larga || undefined, unidad: p.unidad, precio: p.precio == null ? undefined : p.precio, familia: p.familia || undefined,
+      capitulo: p.capitulo || undefined, precio_mo: p.precio_mo ?? undefined, precio_mat: p.precio_mat ?? undefined, precio_maq: p.precio_maq ?? undefined, precio_aux: p.precio_aux ?? undefined,
+      horas_mo: p.horas_mo ?? undefined, descompuesto: Array.isArray(p.descompuesto) && p.descompuesto.length ? p.descompuesto : undefined }));
     toast(`«${p.descripcion}» copiada a la base R4 (${codigo}).`); if (isLive()) await R.loadData(true); else render();
   } catch (e) { toast('No se pudo copiar: ' + e.message); }
 }
 
 view.addEventListener('click', (e) => {
-  const t = e.target.closest('[data-p-tab],[data-p-tab-go],[data-p-nuevo],[data-p-sel],[data-p-guardar],[data-p-descartar],[data-p-seguir],[data-p-doc],[data-p-dup],[data-p-estado],[data-p-cap-add],[data-p-cap-up],[data-p-cap-down],[data-p-cap-del],[data-p-cap-mem],[data-p-lin-add],[data-p-lin-up],[data-p-lin-down],[data-p-lin-del],[data-p-lin-det],[data-p-lin-auto],[data-p-lin-r4],[data-p-med-add],[data-p-med-pct],[data-p-med-del],[data-p-renum],[data-p-buscar],[data-p-busq-cerrar],[data-p-pick],[data-p-fuente],[data-p-ref],[data-p-pt-det],[data-p-pt-save],[data-p-copiar-r4],[data-p-imp-med-pegar],[data-p-imp-lib-pegar],[data-p-imp-lib-ok],[data-p-imp-reset],[data-p-lib-dest]');
+  const t = e.target.closest('[data-p-tab],[data-p-tab-go],[data-p-nuevo],[data-p-sel],[data-p-guardar],[data-p-descartar],[data-p-seguir],[data-p-doc],[data-p-dup],[data-p-estado],[data-p-cap-add],[data-p-cap-up],[data-p-cap-down],[data-p-cap-del],[data-p-cap-mem],[data-p-lin-add],[data-p-lin-up],[data-p-lin-down],[data-p-lin-del],[data-p-lin-det],[data-p-lin-auto],[data-p-lin-r4],[data-p-med-add],[data-p-med-pct],[data-p-med-del],[data-p-renum],[data-p-buscar],[data-p-busq-cerrar],[data-p-pick],[data-p-fuente],[data-p-ref],[data-p-cap],[data-p-fam],[data-p-pt-det],[data-p-pt-save],[data-p-copiar-r4],[data-p-imp-med-pegar],[data-p-imp-lib-pegar],[data-p-imp-lib-ok],[data-p-imp-reset],[data-p-lib-dest],[data-p-conv],[data-p-exp],[data-p-copiar-msg]');
   if (!t) return;
   const ds = t.dataset, x = ui.draft;
   if (ds.pTabGo) { ui.tab = ds.pTabGo; return setTimeout(render, 0); }
@@ -617,8 +764,13 @@ view.addEventListener('click', (e) => {
   if (ds.pDescartar !== undefined) { const fn = ui.pendiente; ui.pendiente = null; ui.sucio = false; if (typeof fn === 'function') fn(); else render(); return; }
   if (ds.pSeguir !== undefined) { ui.pendiente = null; render(); return; }
   if (ds.pDoc !== undefined) return verDoc(ds.pDoc);
-  if (ds.pFuente) { ui.base.fuente = ds.pFuente; ui.base.ref = null; ui.base.res = null; ui.base.q = ''; render(); if (ds.pFuente !== 'r4') buscarBase(); return; }
-  if (ds.pRef !== undefined) { ui.base.ref = ui.base.ref === ds.pRef ? null : ds.pRef; render(); buscarBase(); return; }
+  if (ds.pConv) { const m = ui.imp.med; if (!m || !m.datos) return; const f = $('p-imp-med-form'); return convertir(presDesdeMed(m, f ? new FormData(f) : null, true), ds.pConv, m.nombre); }
+  if (ds.pExp) { if (!ui.draft) return; return convertir(JSON.parse(JSON.stringify(ui.draft)), ds.pExp, (ui.draft.codigo || 'presupuesto') + (ui.draft.titulo ? ' ' + ui.draft.titulo : '')); }
+  if (ds.pCopiarMsg !== undefined) { const ta = $('p-msg-bc3'); if (!ta) return; ta.select(); (navigator.clipboard ? navigator.clipboard.writeText(ta.value) : Promise.reject()).then(() => toast('Mensaje copiado: pégalo en el correo o WhatsApp al arquitecto.'), () => { document.execCommand && document.execCommand('copy'); toast('Mensaje seleccionado: cópialo y mándalo al arquitecto.'); }); return; }
+  if (ds.pFuente) { ui.base.fuente = ds.pFuente; ui.base.ref = null; ui.base.cap = ''; ui.base.fam = ''; ui.base.res = null; ui.base.q = ''; render(); if (ds.pFuente !== 'r4') buscarBase(); return; }
+  if (ds.pRef !== undefined) { ui.base.ref = ui.base.ref === ds.pRef ? null : ds.pRef; ui.base.cap = ''; ui.base.fam = ''; render(); buscarBase(); return; }
+  if (ds.pCap !== undefined) { ui.base.cap = ui.base.cap === ds.pCap ? '' : ds.pCap; ui.base.fam = ''; render(); buscarBase(); return; }
+  if (ds.pFam !== undefined) { ui.base.fam = ui.base.fam === ds.pFam ? '' : ds.pFam; render(); buscarBase(); return; }
   if (ds.pPtDet) { const id = Number(ds.pPtDet); ui.base.abierta = ui.base.abierta === id ? null : id; render(); return; }
   if (ds.pPtSave) {
     const id = Number(ds.pPtSave), v = (k) => { const el = view.querySelector(`[data-pt="${id}"][data-k="${k}"]`); return el ? el.value.trim() : undefined; };
@@ -756,7 +908,11 @@ function demoHook(p, d) {
         ['descripcion', 'descripcion_larga', 'unidad', 'familia'].forEach((k) => { if (p[k] !== undefined && (p[k] !== '' || k === 'descripcion_larga')) x[k] = p[k]; });
         if (p.precio !== undefined) x.precio = p.precio === '' ? null : num(p.precio); ['material_pct', 'jornadas_ud'].forEach((k) => { if (p[k] !== undefined && p[k] !== '') x[k] = num(p[k]); }); x.ejemplo = false; return { ok: true, id: x.id }; }
       if (d.partidas.some((y) => String(y.codigo).toLowerCase() === String(p.codigo).toLowerCase())) return { ok: false, error: 'ya existe la partida ' + p.codigo + ' en la base R4' };
-      const id = G.nid(); d.partidas.push({ id, fuente: 'r4', codigo: p.codigo, descripcion: p.descripcion, descripcion_larga: p.descripcion_larga || '', unidad: p.unidad || 'ud', precio: p.precio === undefined || p.precio === '' ? null : num(p.precio), material_pct: p.material_pct === undefined ? 40 : num(p.material_pct), jornadas_ud: num(p.jornadas_ud), familia: p.familia || '', activo: true });
+      const id = G.nid(); const pr = p.precio === undefined || p.precio === '' ? null : num(p.precio);
+      d.partidas.push({ id, fuente: 'r4', codigo: p.codigo, descripcion: p.descripcion, descripcion_larga: p.descripcion_larga || '', unidad: p.unidad || 'ud', precio: pr,
+        material_pct: p.material_pct !== undefined ? num(p.material_pct) : pr && p.precio_mat != null ? Math.round(num(p.precio_mat) * 10000 / pr) / 100 : 40,
+        jornadas_ud: p.jornadas_ud !== undefined ? num(p.jornadas_ud) : p.horas_mo != null ? Math.round(num(p.horas_mo) / 8 * 1000) / 1000 : 0, familia: p.familia || '', activo: true,
+        capitulo: p.capitulo || null, precio_mo: p.precio_mo ?? null, precio_mat: p.precio_mat ?? null, precio_maq: p.precio_maq ?? null, precio_aux: p.precio_aux ?? null, horas_mo: p.horas_mo ?? null, descompuesto: p.descompuesto || null });
       return { ok: true, id };
     }
     case 'partidas_importar': {
@@ -767,6 +923,9 @@ function demoHook(p, d) {
         let x = lista.find((y) => y.fuente === p.fuente && String(y.codigo).toLowerCase() === k && (p.fuente !== 'libro' || y.anio === Number(p.anio)) && (p.fuente !== 'proyecto' || y.fuente_ref === p.fuente_ref));
         if (x) actualizadas++; else { x = { id: G.nid(), fuente: p.fuente, codigo: it.codigo, anio: p.fuente === 'libro' ? Number(p.anio) : null, fuente_ref: p.fuente === 'r4' ? null : p.fuente_ref, material_pct: 40, jornadas_ud: 0 }; lista.push(x); nuevas++; }
         if (p.fuente === 'libro' && p.fuente_ref) x.fuente_ref = p.fuente_ref;
+        ['capitulo', 'precio_mo', 'precio_mat', 'precio_maq', 'precio_aux', 'horas_mo', 'descompuesto'].forEach((k) => { if (it[k] !== undefined) x[k] = it[k]; });
+        if (it.precio && it.precio_mat != null) x.material_pct = Math.round(num(it.precio_mat) * 10000 / num(it.precio)) / 100;
+        if (it.horas_mo != null) x.jornadas_ud = Math.round(num(it.horas_mo) / 8 * 1000) / 1000;
         Object.assign(x, { descripcion: it.descripcion, descripcion_larga: it.descripcion_larga || x.descripcion_larga || '', unidad: it.unidad || 'ud', precio: it.precio == null ? (x.precio ?? null) : num(it.precio), familia: it.familia || x.familia || '', activo: true });
       }
       if (p.fuente === 'libro' && p.desactivar_anteriores) (d.partidas_otras || []).forEach((y) => { if (y.fuente === 'libro' && y.anio < Number(p.anio)) y.activo = false; });
@@ -775,8 +934,9 @@ function demoHook(p, d) {
     case 'partidas_buscar': {
       const ws = sinTildes(p.q || '').split(/\s+/).filter(Boolean);
       const res = todas().filter((x) => (!p.fuente || x.fuente === p.fuente) && (!p.anio || x.anio === Number(p.anio)) && (!p.fuente_ref || x.fuente_ref === p.fuente_ref)
+        && (!p.capitulo || x.capitulo === p.capitulo) && (!p.familia || x.familia === p.familia)
         && (!p.cliente_id || String(x.cliente_id) === String(p.cliente_id)) && x.activo !== false
-        && ws.every((w) => sinTildes([x.codigo, x.descripcion, x.familia, x.descripcion_larga].join(' ')).includes(w))).slice(0, 80);
+        && ws.every((w) => sinTildes([x.codigo, x.descripcion, x.familia, x.descripcion_larga].join(' ')).includes(w))).slice(0, p.capitulo || p.familia ? 400 : 80);   // como el SQL
       return { ok: true, partidas: JSON.parse(JSON.stringify(res)) };
     }
     default: return undefined;

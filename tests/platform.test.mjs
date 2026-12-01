@@ -325,3 +325,108 @@ test('Presupuestos v1.6: validación de capítulos, mediciones, partidas importa
   const c = buildPayload({ op: 'set_config', config: { presupuesto_ultimo: 'R4-26083', presupuesto_condiciones: 'x'.repeat(3000), empresa_nombre: 'y'.repeat(900) } }).payload.config;
   assert.equal(c.presupuesto_condiciones.length, 3000); assert.equal(c.empresa_nombre.length, 500);
 });
+
+// v1.7 · Libro de precios del COAATMCA (nota de voz del 30 nov): capítulos, partidas y desglose
+test('Libro con desglose desde Excel: capítulo, subcapítulo, mano de obra, materiales y descompuesto', async () => {
+  const l = X.libro(await X.leerXLSX(fx('libro_ejemplo.xlsx')));
+  const e = l.find((p) => p.codigo === 'EHR010');
+  assert.deepEqual([e.capitulo, e.familia, e.precio_mo, e.precio_mat, e.precio_maq, e.precio_aux, e.horas_mo], ['REHABILITACIÓN Y REPARACIÓN', 'Estructuras de hormigón', 40.2, 20, 0, 4.15, 1.3]);
+  assert.equal(e.descompuesto.length, 4); assert.deepEqual(e.descompuesto[0], { c: 'MO-OF1', r: 0.8, u: 'h', d: 'Oficial 1ª (ejemplo)', p: 30, i: 24, t: 'mo' });
+  assert.equal(l.find((p) => p.codigo === 'AND010').precio_mo, undefined, 'sin desglose: no se inventa');
+  const b = buildPayload({ op: 'partidas_importar', fuente: 'libro', anio: 2027, partidas: l });
+  assert.ok(!b.error, b.error); assert.equal(b.payload.partidas[0].descompuesto[3].t, 'aux');
+  assert.ok(buildPayload({ op: 'presupuesto_set', titulo: 'x', capitulos: [{ lineas: [{ descripcion: 'a', desglose: { mo: 1, comp: [{ t: 'otro' }] } }] }] }).error, 'tipo de componente no válido');
+  // null = «sin desglose» (otros clientes de la API, ATLAS): no tumba el guardado
+  assert.ok(!buildPayload({ op: 'presupuesto_set', titulo: 'x', capitulos: [{ lineas: [{ descripcion: 'a', desglose: null }] }] }).error, 'desglose null');
+  const ps = buildPayload({ op: 'partida_set', id: 5, horas_mo: null, precio_mo: null, descompuesto: null });
+  assert.ok(!ps.error, ps.error); assert.equal(ps.payload.horas_mo, ''); assert.equal(ps.payload.descompuesto, undefined);
+});
+
+test('IA del libro en PDF (scripts/libro-pdf.py): capítulos, subcapítulos, precio pegado, salto de página y sin publicidad', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const py = spawnSync('python3', ['-c', 'import openpyxl'], { encoding: 'utf8' });
+  if (py.status !== 0) return;   // sin python3/openpyxl en este equipo
+  const out = '/tmp/r4-libro-test-' + process.pid;
+  const r = spawnSync('python3', [new URL('../scripts/libro-pdf.py', import.meta.url).pathname, new URL('./fixtures/libro_layout_ejemplo.txt', import.meta.url).pathname, out], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  const d = JSON.parse(readFileSync(out + '.json', 'utf8'));
+  assert.deepEqual(d.capitulos, [{ titulo: 'REPARACIONES', subcapitulos: ['Hormigón', 'Refuerzos'] }]);
+  assert.deepEqual(d.partidas.map((p) => [p.codigo, p.subcapitulo, p.precio, p.cuadra]), [['EJR010', 'Hormigón', 51.36, true], ['EJR020b', 'Hormigón', 1234.5, true], ['EJF010', 'Refuerzos', 40, true], ['EJF020', 'Refuerzos', 100, null]]);
+  const p1 = d.partidas[0];
+  assert.deepEqual([p1.mano_obra, p1.materiales, p1.maquinaria, p1.medios_aux, p1.horas_mo], [24, 20, 4, 3.36, 0.8]);
+  assert.ok(!/PUBLICIDAD/.test(JSON.stringify(d.partidas)), 'la publicidad no entra');
+  const l = X.libro(await X.leerXLSX(new Uint8Array(readFileSync(out + '.xlsx'))));   // el Excel que genera la IA lo lee la plataforma
+  assert.equal(l.length, 4); assert.equal(l[1].precio_mat, 1200); assert.equal(l[1].descompuesto.length, 3);
+});
+
+test('Libro de precios en PDF en el navegador (public/libro-pdf.js + pdf.js): sin publicidad, con desglose y salto de página', async () => {
+  const pdfjs = await import('../public/vendor/pdfjs/pdf.min.mjs');
+  pdfjs.GlobalWorkerOptions.workerSrc = new URL('../public/vendor/pdfjs/pdf.worker.min.mjs', import.meta.url).href;
+  await import('../public/libro-pdf.js');
+  const doc = await pdfjs.getDocument({ data: fx('libro_ejemplo.pdf'), verbosity: 0 }).promise;
+  const r = await globalThis.R4LIBRO.extraer(doc);
+  assert.equal(r.anio, 2026); assert.equal(r.fecha, 'julio 2026');
+  assert.deepEqual(r.capitulos.map((c) => [c.nombre, c.subcapitulos.map((s) => s.nombre)]), [['REPARACIONES', ['Hormigón', 'Refuerzos']]]);
+  assert.deepEqual(r.partidas.map((p) => [p.codigo, p.familia, p.precio, p.precio_mo, p.precio_mat, p.precio_maq, p.precio_aux]),
+    [['EJR010', 'Hormigón', 51.36, 24, 20, 4, 3.36], ['EJR020b', 'Hormigón', 1234.5, 30, 1150, 0, 54.5], ['EJF010', 'Refuerzos', 42, 24, 12.36, 2, 3.64], ['0101', 'Refuerzos', 10, 10, 0, 0, 0]]);
+  assert.ok(!r.partidas.some((p) => p.codigo === 'ZZZ999'), 'la publicidad no entra');
+  assert.equal(r.partidas[1].descompuesto.at(-1).c, '%', 'el descompuesto sigue tras la página de publicidad');
+  assert.deepEqual(r.partidas[0].descompuesto[3], { c: 'mq05mai030', r: 0.5, u: 'h', d: 'Martillo neumático.', p: 8, i: 4, t: 'maq' });
+  assert.equal(r.partidas[2].descompuesto[2].t, 'maq', 'básico «B…» por horas que es una máquina');
+  const b = buildPayload({ op: 'partidas_importar', fuente: 'libro', anio: r.anio, fuente_ref: r.fuente_ref, partidas: r.partidas });
+  assert.ok(!b.error, b.error); assert.equal(b.payload.partidas.length, 4);
+  doc.destroy();
+});
+
+// v1.8 · Mediciones de arquitectos (nota de voz del 1 dic): .bc3 / .zip / .pzh / PDF → Excel, PDF y BC3
+test('Conversión de mediciones: BC3 y Excel R4 que genera la plataforma, .zip con BC3 y .pzh de Presto', async () => {
+  const d = X.bc3(X.textoBC3(fx('ejemplo.bc3')));
+  const p = { codigo: 'R4-26999', titulo: 'Obra «ejemplo» | con € y m²', cabecera: 'PRESUPUESTO', fecha: '2026-12-01', gg_pct: 9, bi_pct: 15, iva_pct: 21,
+    capitulos: d.capitulos.map((k) => ({ numero: k.numero, titulo: k.titulo, memoria: k.memoria, faltas: k.faltas, lineas: k.partidas })) };
+  const b = X.bc3Escribir(p), txt = new TextDecoder('windows-1252').decode(b);
+  assert.match(txt, /^~V\|[^\n]*\|FIEBDC-3\/2012\|[^\n]*\|ANSI\|/, 'cabecera ~V con juego ANSI');
+  assert.ok(txt.includes('Obra «ejemplo» / con € y m²'), 'texto en Windows-1252 y sin separadores «|»');
+  const d2 = X.bc3(X.textoBC3(b));
+  assert.deepEqual(d2.capitulos.map((k) => [k.numero, k.partidas.map((x) => [x.codigo, x.cantidad, x.precio])]), d.capitulos.map((k) => [k.numero, k.partidas.map((x) => [x.codigo, x.cantidad, x.precio])]));
+  const z = X.xlsxR4(p, { pem: 8025, gg: 722.25, bi: 1203.75, base: 9951, iva: 2089.71, total_con_iva: 12040.71 });
+  assert.deepEqual(Object.keys(X.zipEntradas(z)).sort(), ['[Content_Types].xml', '_rels/.rels', 'xl/_rels/workbook.xml.rels', 'xl/styles.xml', 'xl/workbook.xml', 'xl/worksheets/sheet1.xml']);
+  const d3 = X.mediciones(await X.leerXLSX(z));
+  assert.equal(d3.capitulos.flatMap((k) => k.partidas).length, 3); assert.equal(d3.cabecera, 'PRESUPUESTO');
+  const archivo = (buf, name) => ({ name, arrayBuffer: async () => buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) });
+  assert.equal((await X.abrir(archivo(X.zipCrear([['MEDICIONES.BC3', fx('ejemplo.bc3')]]), 'proyecto.zip'))).dentro, 'MEDICIONES.BC3');
+  await assert.rejects(X.abrir(archivo(new Uint8Array([1, 2, 3, 4]), 'Obra.pzh')), (e) => e.codigo === 'presto' && /BC3/.test(e.message));
+  assert.ok(!buildPayload({ op: 'presupuesto_set', titulo: 'x', origen: 'pdf', capitulos: [] }).error, 'origen pdf');
+});
+
+test('Mediciones en PDF (public/mediciones-pdf.js): columnas por cabecera, salto de página, % y subcapítulos', async () => {
+  const pdfjs = await import('../public/vendor/pdfjs/pdf.min.mjs');
+  pdfjs.GlobalWorkerOptions.workerSrc = new URL('../public/vendor/pdfjs/pdf.worker.min.mjs', import.meta.url).href;
+  await import('../public/mediciones-pdf.js');
+  const doc = await pdfjs.getDocument({ data: fx('mediciones_presto_ejemplo.pdf'), verbosity: 0 }).promise;
+  const r = await globalThis.R4MEDPDF.extraer(doc); doc.destroy();
+  assert.deepEqual(r.capitulos.map((c) => [c.numero, c.titulo, c.partidas.length]), [['1', 'ANDAMIOS Y MEDIOS AUXILIARES', 1], ['2', 'REPARACIÓN DE FACHADA', 0], ['2.1', 'FRENTES DE FORJADO', 2], ['2.2', 'BALCONES', 1]]);
+  const p = r.capitulos[0].partidas[0];
+  assert.deepEqual([p.codigo, p.unidad, p.descripcion, p.cantidad, p.precio], ['01.01', 'm²', 'ANDAMIO TUBULAR EN FACHADA', 404.3, 14.85]);
+  assert.deepEqual(p.mediciones[0], { t: 'Fachada principal', n: 1, l: 18.5, h: 14.2, p: 262.7 });
+  assert.match(p.descripcion_larga, /^Montaje, alquiler/);
+  const f = r.capitulos[2].partidas[0];
+  assert.equal(f.mediciones.length, 10, 'sigue tras el salto de página, sin «suma y sigue» ni «suma anterior»');
+  assert.equal(f.mediciones.at(-1).pct, 10);
+  assert.deepEqual(r.avisos, []); assert.equal(r.obra, 'REHABILITACIÓN DE FACHADA · EDIFICIO DE EJEMPLO (ficticio)');
+});
+
+test('BC3 fiel al original: expresiones (tipo 3), ~K del arquitecto y Excel comprimido que se vuelve a leer', async () => {
+  await import('../public/xls.js'); const X = globalThis.R4XLS;
+  assert.equal(X.expresion('a*b+c', { a: 2, b: 3, c: 1.5 }), 7.5);
+  assert.equal(X.expresion('2*(3,5+0.5)^2/4', {}), 8);
+  assert.equal(X.expresion('alert(1)', {}), null, 'nada que no sea aritmética con a, b, c, d, p');
+  const d = X.bc3('~V||FIEBDC-3/2012|t|T\\|ANSI||2|||\r\n~K|\\2\\2\\3\\2\\2\\2\\2\\EUR\\|0\\13\\6\\0\\21|\r\n~C|O##||Obra|0|||\r\n~C|C#||UNO|0|||\r\n~C|P|m|Partida|10|||\r\n~D|O##|C#\\1\\1\\|\r\n~D|C#|P\\1\\7.5\\|\r\n~M|C#\\P|1\\1\\|7.5|3\\a*b+c\\2\\3\\1.5\\\\|\r\n');
+  assert.deepEqual(d.k, { ci: 0, gg: 13, bi: 6, baja: 0, iva: 21 });
+  assert.deepEqual(d.capitulos[0].partidas[0].mediciones, [{ t: '= a*b+c', p: 7.5 }]);
+  const p = { codigo: 'R4-T', titulo: 'Obra', fecha: '2026-12-01', gg_pct: 13, bi_pct: 6, iva_pct: 21, capitulos: [{ numero: '1', titulo: 'UNO', lineas: [{ codigo: 'P', unidad: 'm', descripcion: 'Partida', cantidad: 7.5, precio: 10, mediciones: [] }] }] };
+  const txt = new TextDecoder('windows-1252').decode(X.bc3Escribir(p));
+  assert.match(txt, /~K\|[^\r]*\|0\\13\\6\\0\\21\|/, 'el BC3 conserva GG/BI/IVA');
+  const crudo = X.xlsxR4(p, null), comp = await X.comprimirZip(crudo);
+  assert.ok(comp.length < crudo.length, 'el Excel descargado va comprimido');
+  assert.equal(X.mediciones(await X.leerXLSX(comp)).capitulos[0].partidas[0].cantidad, 7.5);
+});

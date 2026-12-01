@@ -100,6 +100,27 @@ await page.click('#nav [data-id="mi-jornada"]').catch(() => page.goto(`${URL0}/#
 await page.click('[data-go-pres="nuevo"]'); await page.waitForTimeout(400);
 check('demo: con cambios sin guardar, «Nuevo presupuesto» pregunta antes', await page.locator('.pp-pend').count() === 1);
 await page.click('[data-p-descartar]'); await page.waitForTimeout(300);
+// v1.7 · libro de precios en PDF (maquetación COAATMCA, ficticio) leído en el navegador
+await page.click('[data-p-tab="importar"]'); await page.setInputFiles('#p-imp-lib-file', 'tests/fixtures/libro_ejemplo.pdf');
+await page.waitForSelector('[data-p-imp-lib-ok]', { timeout: 30000 });
+check('demo: libro en PDF leído en el navegador (4 partidas, 1 capítulo, 2 subcapítulos, publicidad fuera)', /4 partidas leídas/.test(await page.textContent('.pp-imp')) && /1 capítulos y 2 subcapítulos/.test(await page.textContent('.pp-imp')) && !/ZZZ999/.test(await page.textContent('.pp-imp')) && (await page.inputValue('#p-lib-anio')) === '2026',
+  (await page.textContent('.pp-imp')).match(/\d+ partidas leídas[^.]*\./)?.[0]);
+await page.waitForTimeout(650); await page.screenshot({ path: `${OUT}/demo-libro-pdf.png`, fullPage: true });
+await page.click('[data-p-imp-reset="lib"]');
+// v1.8 · mediciones de arquitectos: PDF → previa y conversión; .pzh binario → guía para pedir el BC3
+await page.setInputFiles('#p-imp-med-file', 'tests/fixtures/mediciones_presto_ejemplo.pdf');
+await page.waitForSelector('[data-p-conv="xlsx"]', { timeout: 30000 });
+const dlx = await Promise.all([page.waitForEvent('download'), page.click('[data-p-conv="xlsx"]')]).then(([d]) => d.suggestedFilename());
+const dlb = await Promise.all([page.waitForEvent('download'), page.click('[data-p-conv="bc3"]')]).then(([d]) => d.suggestedFilename());
+check('demo: PDF de mediciones leído (4 partidas, 14 líneas) y convertido a Excel y BC3', /Partidas\s*4/i.test(await page.textContent('.pp-kpis')) && /14/.test(await page.textContent('.pp-kpis')) && dlx === 'mediciones_presto_ejemplo.xlsx' && dlb === 'mediciones_presto_ejemplo.bc3', [dlx, dlb].join(' · '));
+await page.click('[data-p-conv="pdf"]'); await page.waitForSelector('#r4-doc:not([hidden])');
+check('demo: PDF de las mediciones en el documento R4', (await page.locator('#r4-doc .p-med').count()) === 14);
+await page.click('[data-pdoc-close]');
+await page.setInputFiles('#p-imp-med-file', { name: 'Obra Presto.pzh', mimeType: 'application/octet-stream', buffer: Buffer.from([80, 90, 72, 0, 3, 1, 0, 0, 255, 254]) });
+await page.waitForSelector('.pp-presto', { timeout: 5000 });
+check('demo: .pzh binario de Presto → guía y mensaje para pedir el BC3', /FIEBDC-3/.test(await page.inputValue('#p-msg-bc3')));
+await page.waitForTimeout(650); await page.screenshot({ path: `${OUT}/demo-pzh.png`, fullPage: true });
+await page.click('[data-p-imp-reset="med"]');
 await page.click('[data-p-tab="base"]'); await page.waitForTimeout(200);
 check('demo: base R4 con partidas propias', await page.locator('.pp-base tbody tr').count() >= 10);
 await page.waitForTimeout(650); await page.screenshot({ path: `${OUT}/demo-base-r4.png`, fullPage: true });
@@ -197,8 +218,9 @@ if (MOCK_G && DIR) {
   await page.click('[data-p-buscar="0"]'); await page.fill('#pp-bq', 'mecanoviga');
   await page.waitForSelector('[data-p-pick]', { timeout: 15000 }); await page.click('[data-p-pick] >> nth=0');
   await page.fill('#pl-cant-0-0', '3x3,20'); await page.fill('[data-pl="0.0"][data-k="precio"]', '95'); await page.fill('[data-pd="ajuste_pct"]', '20');
-  check('Presupuesto: 3x3,20 × 95 € +20 % = base 1.094,40 €', /1\.?094,40/.test(await page.textContent('#pt-base')), await page.textContent('#pt-base'));
-  check('Presupuesto: IVA 21 % y total en letras', /1\.?324,22/.test(await page.textContent('#pt-total')) && /MIL TRESCIENTOS VEINTICUATRO EUROS CON VEINTIDÓS CÉNTIMOS/.test(await page.textContent('#pt-letras')), await page.textContent('#pt-letras'));
+  check('Presupuesto: 3x3,20 × 95 € = PEM 912,00 € y +20 % de ajuste = 182,40 €', /912,00/.test(await page.textContent('#pt-pem')) && /182,40/.test(await page.textContent('#pt-aj')), [await page.textContent('#pt-pem'), await page.textContent('#pt-aj')].join(' · '));
+  check('Presupuesto: GG 9 % y BI 15 % por defecto al final (base 1.357,06 €)', /98,50/.test(await page.textContent('#pt-gg')) && /164,16/.test(await page.textContent('#pt-bi')) && /1\.?357,06/.test(await page.textContent('#pt-base')), [await page.textContent('#pt-gg'), await page.textContent('#pt-bi'), await page.textContent('#pt-base')].join(' · '));
+  check('Presupuesto: IVA 21 % y total en letras', /1\.?642,04/.test(await page.textContent('#pt-total')) && /MIL SEISCIENTOS CUARENTA Y DOS EUROS CON CUATRO CÉNTIMOS/.test(await page.textContent('#pt-letras')), await page.textContent('#pt-letras'));
   await page.click('.pp-barra [data-p-guardar]'); await page.waitForSelector('[data-p-estado="aceptado"]', { timeout: 15000 });
   const serieP = (await page.textContent('.pp-b-serie')).trim();
   check('Presupuesto guardado con su nº de serie', /^R4-\d{5}$/.test(serieP), serieP);
@@ -217,7 +239,7 @@ if (MOCK_G && DIR) {
   await page.waitForTimeout(650); await page.screenshot({ path: `${OUT}/live-presupuesto-mediciones.png`, fullPage: true });
   await page.click('.pp-barra [data-p-doc]'); await page.waitForSelector('#r4-doc .hoja');
   const docTxt = await page.textContent('#r4-doc .hoja');
-  check('Documento R4: logo, serie, resumen de capítulos y total en letras', /RESUMEN DE CAPÍTULOS/.test(docTxt) && /CUATRO MIL SETECIENTOS VEINTINUEVE EUROS CON CUARENTA Y TRES CÉNTIMOS/.test(docTxt) && await page.evaluate(() => { const i = document.querySelector('#r4-doc .d-cab img'); return i.complete && i.naturalWidth > 0; }));
+  check('Documento R4: logo, serie, resumen de capítulos y total en letras', /RESUMEN DE CAPÍTULOS/.test(docTxt) && /CINCO MIL OCHOCIENTOS SESENTA Y CUATRO EUROS CON CUARENTA Y NUEVE CÉNTIMOS/.test(docTxt) && /Presupuesto de ejecución por contrata/.test(docTxt) && await page.evaluate(() => { const i = document.querySelector('#r4-doc .d-cab img'); return i.complete && i.naturalWidth > 0; }));
   await page.waitForTimeout(400); await page.screenshot({ path: `${OUT}/live-documento-r4.png` });
   await page.emulateMedia({ media: 'print' }); await page.pdf({ path: `${OUT}/live-documento-r4.pdf`, format: 'A4', printBackground: true, preferCSSPageSize: true }); await page.emulateMedia({ media: 'screen' });
   await page.click('[data-pdoc-close]');
@@ -226,6 +248,23 @@ if (MOCK_G && DIR) {
   await page.waitForSelector('[data-p-imp-lib-ok]'); await page.fill('#p-lib-anio', '2027'); await page.click('[data-p-imp-lib-ok]');
   await page.waitForSelector('[data-p-ref="2027"]', { timeout: 15000 }); await page.waitForFunction(() => /EHR010/.test((document.getElementById('pp-base-res') || {}).textContent || ''), null, { timeout: 15000 });
   check('Libro de la construcción 2027 importado y consultable', true);
+  await page.waitForSelector('[data-p-cap]', { timeout: 15000 });
+  check('Libro: navegación por capítulos y subcapítulos', await page.locator('.pp-capb').count() >= 2, String(await page.locator('.pp-capb').count()));
+  await page.click('.pp-capb >> nth=0'); await page.waitForFunction(() => /MO \d/.test((document.getElementById('pp-base-res') || {}).textContent || ''), null, { timeout: 15000 });
+  check('Libro: cada partida con su desglose (mano de obra, materiales…)', await page.locator('#pp-base-res details').count() >= 1);
+  // presupuesto con una partida del libro: precio directo en el documento, desglose consultable en la plataforma
+  await page.click('[data-p-tab="lista"]'); await page.click('[data-p-nuevo]'); await page.fill('#pp-titulo', 'Presupuesto con libro');
+  await page.click('[data-p-buscar="0"]'); await page.selectOption('#pp-bf', 'libro'); await page.fill('#pp-bq', 'EHR010');
+  await page.waitForSelector('[data-p-pick]', { timeout: 15000 }); await page.click('[data-p-pick] >> nth=0');
+  await page.fill('#pl-cant-0-0', '10'); await page.waitForSelector('.pp-desg');
+  check('Partida del libro: desglose visible en el editor', /Mano de obra/.test(await page.textContent('.pp-desg')) && /Materiales/.test(await page.textContent('.pp-desg')));
+  await page.click('.pp-barra [data-p-guardar]'); await page.waitForSelector('[data-p-estado="enviado"]', { timeout: 15000 });
+  await page.click('[data-p-lin-det="0.0"]'); await page.waitForSelector('.pp-desg', { timeout: 15000 });
+  check('Partida del libro: el desglose se guarda con el presupuesto', /Precio directo/.test(await page.textContent('.pp-desg')));
+  await page.waitForTimeout(650); await page.screenshot({ path: `${OUT}/live-partida-libro-desglose.png`, fullPage: true });
+  await page.click('.pp-barra [data-p-doc]'); await page.waitForSelector('#r4-doc .hoja');
+  check('Documento: precio directo, sin desglose', !/Mano de obra|Descompuesto/.test(await page.textContent('#r4-doc .hoja')));
+  await page.click('[data-pdoc-close]');
   await page.waitForTimeout(650); await page.screenshot({ path: `${OUT}/live-base-libro.png`, fullPage: true });
   await page.goto(`${URL0}/#planning`, { waitUntil: 'networkidle' }); await enVivo(page);
   check('Planning: barras de obras', await page.locator('.gantt .gb').count() >= 2, String(await page.locator('.gantt .gb').count()));

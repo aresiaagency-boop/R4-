@@ -1,0 +1,3 @@
+pdf.js 4.10.38 (Mozilla, Apache-2.0) · build «legacy» de pdfjs-dist.
+Solo se descarga al importar un libro de precios en PDF (Presupuestos → Importar).
+Actualizar: npm pack pdfjs-dist@4 y copiar legacy/build/pdf.min.mjs y pdf.worker.min.mjs.

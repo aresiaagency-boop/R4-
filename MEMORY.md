@@ -76,6 +76,8 @@ Memoria persistente del proyecto. Cada sesión termina actualizando este archivo
 - 2026-11-30 · v1.6 Presupuestos R4 construida y verificada en local: tests 20/20, test_flow §11 OK, eval acceso 125/125, eval importación 13/13, verify 101/101 (Google simulado, demo + en vivo, móvil, PDF A4). Verifier independiente: 0 críticos, 4 importantes y 10 menores, todos corregidos.
 - 2026-11-30 · Importador probado con el Excel real (no versionado): 54 partidas, 657 líneas de medición, 17 filas de %, 6 negativas; PEM del capítulo 5 = 1.091.343,07 € idéntico al Excel.
 - Sin acceso de escritura a GitHub desde la sesión (GH_TOKEN inválido): RHC sube el zip por la web.
+- 2026-11-30 · PRODUCCIÓN v1.6: GitHub `main` = repo local (schema, presupuestos.js, xls.js, index.html idénticos); Vercel sirve v1.6 sin errores de consola. «R4 · Setup DB» renombrado «(esquema v1.6 · Presupuestos R4)», query = schema de GitHub raw sin comentarios (sha256 8204628a25a208cb, 100.710 car.), ejecución 89 OK (20 tablas). Comprobado (flujo temporal ejecutado con POST /rest/workflows/:id/run y archivado): serie R4-26084, presupuesto_capitulos, cantidad numeric(…,6), índice partidas_fuente_clave_uq, 7 partidas R4, config de empresa/serie, summary con partidas_fuentes, sin actor → auth:false. 0 presupuestos y 0 obras; 2 usuarios.
+- El navegador integrado (Claude_Browser) tiene su propio perfil: n8n pide login (lo hace RHC) y cada carga de página pide aprobación «once». `POST /rest/workflows/:id/run` con `{workflowData, triggerToStartFrom}` ejecuta un flujo manual sin abrir el editor.
 
 ### Lecciones v1.6
 - JS `Math.round` redondea −x,5 hacia arriba y Postgres `round()` hacia fuera → `r2` con `toFixed(6)` y signo: totales idénticos en navegador y BD.
@@ -86,10 +88,45 @@ Memoria persistente del proyecto. Cada sesión termina actualizando este archivo
 - Clave única con `fuente_ref` duplicaba el libro al reimportar con otro nombre → clave de libro = (año, código).
 - Si el verificador muere por timeout, la BD queda con usuarios creados → BD nueva antes de repetir (y `seed_demo.sql` para la Bandeja).
 
-## Última sesión (2026-11-30 · v1.6 Presupuestos R4)
+- 2026-12-01 · Nota de voz 30 nov (19:24) → v1.7: libro de precios del COAATMCA (Mallorca, julio 2026, 48ª ed., PDF 496 págs.) como fuente «libro»; GG 9 % y BI 15 % por defecto al final; precio directo en el presupuesto y desglose MO/materiales/maquinaria/aux consultable. Lectura real: 34 capítulos, 236 subcapítulos, 1.745 partidas, 1.740 cuadran al céntimo, 5 sin descompuesto, 0 descuadres (navegador ~5 s). Contraste con un segundo intérprete independiente (texto maquetado): mismas partidas y precios.
+- 2026-12-01 · Local v1.7: tests 23/23, test_flow §11 y §v1.7 OK, eval acceso 125/125, eval importación 13/13, verify 108/108.
+
+### Lecciones v1.7
+- Una ejecución anterior de la misma petición dejó trabajo a medias en el contenedor (01:30–01:48): antes de rehacer, `git status` + `git diff --stat` y continuar desde ahí.
+- En el libro hay códigos `mo…` que son materiales por unidad («mo074 · u · Desagüe TPO»): mano de obra solo si va por horas.
+- pdf.js (build legacy 4.10.38) lee el libro sin cmaps ni fuentes estándar; en Node hay que fijar `GlobalWorkerOptions.workerSrc`.
+- La publicidad intercalada parte descompuestos entre páginas: comprobar siempre «descompuesto = precio» y avisar.
+- Verifier v1.7 (0 críticos, 2 importantes, corregidos): (1) quitar la unidad de la descripción por IGUALDAD de texto borraba «m²» dentro del texto (9 partidas HYA010…/PYA010) → quitar solo el trozo concreto (referencia); (2) el summary enviaba `descompuesto` de la base R4 → con el libro entero en R4 pasaba de 3,3 MB (límite Vercel 4,5 MB) → summary sin `descompuesto` y el PDF solo se importa como «Libro».
+- Partidas del libro sin descompuesto → desglose null (no 0), para que tomen % material 40 por defecto. Validación: `null` en obj/lista = ausente; `horas_mo` admite vacío.
+- Lotes de importación por número (≤250) Y por bytes (≤1,5 MB): la validación admite cuerpos de >30 MB y Vercel corta a 4,5 MB.
+- Clasificación mo/mat/maq: MISMA lista en `libro-pdf.js` y `libro-pdf.py` (+hidrolimpiadora, airless, desbrozadora, «Día/Hora de <máquina>» por ud). JS y Python coinciden en 1745/1745 (ud, precio, MO, Mat, Maq, capítulo); texto: 3 difs (µ/μ y un pie «Seguridad y Salud» que Python recorta).
+
+## Última sesión (2026-12-01 · v1.8 / v1.8.1 Mediciones de arquitectos: BC3 · PZH · PDF → Excel · PDF · BC3)
+
+- Nota de voz 1 dic (10:36): los arquitectos mandan .bc3 y .pzh; convertir a Excel y PDF dentro de Presupuestos/mediciones; PDF y Excel «más sencillo». → `docs/NOTAS_VOZ_2026-12-01.md`.
+- v1.8 en local sobre v1.7: lector `.bc3` (+ .zip), `.pzh` (BC3 renombrado/zip → se lee; binario Presto → guía + mensaje para pedir el BC3), PDF de mediciones (`public/mediciones-pdf.js`), conversión Excel R4 / BC3 / PDF desde la previa y desde el presupuesto. Sin cambios de BD.
+- Comprobado: npm test 25/25, eval importación 23/23 (ida y vuelta sin pérdidas), verify 111/111 (BD r4verify nueva + seed_demo + seed_gestion_demo).
+- Verifier independiente sobre v1.8: 0 críticos, 5 importantes, 10 menores → todos corregidos (v1.8.1: conversión fiel al `~K`/solo PEM y documento neutro, BC3 con expresiones/posiciones/Σ, PDF con capítulo repetido por página y TCQ, tope 400 capítulos). eval importación 38/38, tests 26/26, verify 107/107.
+- Pendiente: RHC sube `R4-plataforma-v1.8.1.zip` (incluye v1.7 y v1.8); migración de producción (Setup DB, por v1.7); importar el PDF del libro; conseguir un .pzh real y un PDF de mediciones real para afinar.
+
+### Lecciones v1.8
+- `.pzh` = obra de Presto 8–14 en formato propio (binario, comprimido, sin norma publicada; RIB solo documenta exportar a BC3). No inventar un lector sin muestra real: detectar y guiar.
+- PDF de mediciones: localizar la cabecera de columnas y asignar números por borde derecho; «Ud»/«Nº» a la izquierda de la descripción NO son «Uds»; una línea con cifras («Total presupuesto parcial nº 1 … 553,55») no es cabecera; pdf.js puede fundir cifras contiguas («404,3014,85») → los fixtures deben dejar hueco como un PDF real.
+- Las líneas «%» de R4 son fracción × base: en Excel y BC3 se escriben con sus factores (si no, la ida y vuelta pierde la base).
+- Verify en vivo necesita BD nueva con `schema.sql` + `seed_demo.sql` + `seed_gestion_demo.sql` (si no, falla por estado de ejecuciones anteriores).
+- «Convertir» ≠ «Crear presupuesto»: la conversión debe ser fiel al archivo del técnico (sus % del `~K` o solo PEM, sin membrete ni firmas de R4); los GG/BI de R4 solo al crear.
+- BC3 `~M`: tipo 3 = expresión (a, b, c, d = uds, long, lat, alt); indexar por padre\hijo + posición (un concepto puede repetirse); `~M` sin padre existe; sin total ni rendimiento → Σ líneas. Siempre avisar si Σ ≠ cantidad.
+- PDF de mediciones: el capítulo que se repite arriba de cada página es continuación; las palabras de un mismo trozo de pdf.js necesitan su x propia (`trocear`). Toda columna nueva de la izquierda (`cod`, `ud`, `ord`) debe excluirse de `izq` y de `columna()`; los evals de PDF comprueban descripción y comentarios, no solo códigos y cantidades.
+- La sesión puede reanudarse con un contenedor restaurado más nuevo que el contexto: antes de rehacer trabajo, mirar `git log` y este MEMORY.md (aquí ya estaba hecha la v1.8).
+
+## Sesión 2026-12-01 · v1.7 Libro de precios COAATMCA
+
+- v1.7 completa en local. Pendiente: RHC sube `R4-plataforma-v1.7.0.zip`; luego migración de producción (Setup DB) e importación del PDF del libro desde Presupuestos → Importar (en su navegador).
+
+## Sesión 2026-11-30 · v1.6 Presupuestos R4
 
 - Sección Presupuestos rediseñada: serie R4-AANNN, capítulos/subcapítulos con memoria, partidas con texto largo y mediciones (%), base de partidas con tres fuentes (R4 · libro por año · proyecto por cliente), importación de .xls/.xlsx/.bc3/pegado, ajustes de documento y serie, documento R4 con logo para imprimir/PDF, portal del cliente con su presupuesto.
-- Producción sigue en v1.5 hasta que RHC suba `R4-plataforma-v1.6.0.zip`. Después: refrescar «R4 · Setup DB» con el schema de GitHub raw, ejecutarlo y comprobar (r4_siguiente_serie() = R4-26084, 20 tablas).
+- RHC subió `R4-plataforma-v1.6.0.zip`; Vercel desplegado y BD de producción migrada (ejecución 89) y comprobada.
 
 ## Sesión 2026-11-24 · v1.5 Equipo y Clientes
 
@@ -103,8 +140,7 @@ Memoria persistente del proyecto. Cada sesión termina actualizando este archivo
 
 ## Próximos pasos
 
-1. RHC: subir `R4-plataforma-v1.6.0.zip` a GitHub (Vercel despliega solo). Justo después: migrar la BD de producción con el schema v1.6 (Setup DB) y verificar.
-1b. R4: cargar sus 50–60 partidas (Base R4 o Excel), el CIF y condiciones (Documento y serie) y el libro de precios del año (BC3/Excel).
+1. R4: cargar sus 50–60 partidas (Base R4 o Excel), el CIF y condiciones (Documento y serie) y el libro de precios del año (BC3/Excel).
 2. RHC: entrar con Google como Dirección y dar de alta personal de obra, tarifas y la facturación anual de referencia; secretaría y encargados entran por 02 · Equipo.
 4. R4: precios y fórmula de las partidas estándar (mecanoviga, viga castellana, apuntalamiento) y el checklist de 15 variables de mecanoviga.
 5. R4: crear el correo exclusivo de facturas de materiales → flujo Gmail «R4 · Materiales» (como ECO) que llame al lector de documentos y asigne por código de obra.

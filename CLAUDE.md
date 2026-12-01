@@ -58,6 +58,22 @@ Portal «Entrar con Google» ─► /api/auth/google (state anti-CSRF) ─► Go
 - Front: `public/xls.js` (lectores .xls/.xlsx/.bc3/pegado + intérpretes, también en Node) y `public/presupuestos.js` (lista, editor, base, importar, ajustes, documento R4 imprimible con `assets/r4-logo-ink.svg`).
 - Summary ligero: presupuestos sin líneas; partidas solo de la base R4 + `partidas_fuentes` (recuento por fuente/año/proyecto).
 
+## Libro de precios del COAATMCA v1.7 (nota de voz del 30 nov → `docs/NOTAS_VOZ_2026-11-30.md`)
+
+- `partidas` + `capitulo`, `precio_mo`, `precio_mat`, `precio_maq`, `precio_aux`, `horas_mo`, `descompuesto` jsonb `[{c, r, u, d, p, i, t}]` (t: mo · mat · maq · aux). `presupuesto_lineas.desglose` = copia del desglose al añadir la partida (no sale al cliente).
+- GG 9 % y BI 15 % por defecto al final del presupuesto (migración única `presupuesto_ggbi_v17`).
+- PDF del libro → `public/libro-pdf.js` (pdf.js en `public/vendor/pdfjs`, se carga solo al elegir un PDF) · alternativa `scripts/libro-pdf.py` (pdftotext → JSON + XLSX).
+- Summary: `partidas_capitulos` (año, capítulo, subcapítulo, nº) para navegar el libro; `partidas_buscar` filtra por capítulo/subcapítulo y devuelve el desglose.
+- El summary NO lleva `descompuesto` de la base R4 (con el libro entero pasaría de 3 MB); el PDF del libro solo se importa como «Libro».
+
+## Mediciones de arquitectos v1.8 (nota de voz del 1 dic → `docs/NOTAS_VOZ_2026-12-01.md`)
+
+- Entrada: `.bc3` (y `.zip` con BC3), `.pzh` (si es BC3 se lee; si es el binario de Presto → guía para pedir el BC3), `.pdf` (`public/mediciones-pdf.js`), Excel.
+- Conversión en el navegador: `R4XLS.xlsxR4(p, totales)` (Excel R4 reimportable), `R4XLS.bc3Escribir(p)` (FIEBDC-3/2012 ANSI) y documento R4 en modo `soloMed`.
+- Sin cambios de BD (origen `pdf` solo en la validación). Casos en `eval/presupuestos-importacion.jsonl` (`abrir`, `pdf-mediciones`, `conversion`).
+- «Convertir» desde la previa = **fiel al archivo** (`presDesdeMed(m, fd, true)`: GG/BI/IVA del `~K`, si no solo PEM; documento neutro `docOpt.conv` sin membrete, validez, condiciones ni firmas). Los porcentajes de R4 solo al **Crear presupuesto**.
+- Lector BC3: expresiones tipo 3 con `R4XLS.expresion()` (sin `eval`), `~M` por posición y sin padre, cantidad = Σ líneas si falta total y rendimiento, precio = Σ `~D` si `~C` no lo trae; avisos si no cuadra. Excel descargado comprimido (`comprimirZip`).
+
 ## Stack
 
 | Capa | Tecnología | Dónde |
@@ -89,7 +105,8 @@ npm run eval                  # OPENAI_API_KEY=… evalúa ECO con eval/eco-extr
 npm run dev                   # servidor local tipo Vercel (R4_API_KEY, N8N_API_URL y GOOGLE_* o R4_PANEL_PASSWORD; MOCK_GOOGLE=1 simula Google)
 PGDATABASE=r4test npm run eval:acceso   # matriz de permisos por rol y operación (eval/acceso-roles.jsonl, 100 casos)
 npm run eval:presupuestos     # importación de mediciones/libro (.xls, .xlsx, .bc3, pegado) · eval/presupuestos-importacion.jsonl · 100 %
-python3 scripts/fixtures-presupuestos.py   # regenera los Excel/BC3 FICTICIOS de tests/fixtures (xlwt + openpyxl)
+python3 scripts/fixtures-presupuestos.py   # regenera los Excel/BC3/PDF FICTICIOS de tests/fixtures (xlwt + openpyxl + reportlab)
+python3 scripts/libro-pdf.py libro.pdf /tmp/libro   # libro del COAATMCA en PDF → /tmp/libro.json + .xlsx (FUERA del repo)
 psql -d r4demo -f db/seed_gestion_demo.sql   # datos de gestión de ejemplo SOLO en local
 node scripts/mock-n8n.mjs     # doble local de «R4 · API» contra Postgres local (PGDATABASE)
 npm run verify                # VERIFIER: Playwright, capturas en screenshots/ + verify-report.json
@@ -115,7 +132,8 @@ psql -d r4test -f db/schema.sql && psql -d r4test -f db/test_flow.sql   # prueba
 - Nunca aceptar el actor (email/rol) desde el cuerpo de la petición: solo desde la cookie firmada.
 - No tocar el flujo original `ATLASR4` (id `Pu9Whh6Pm28EdzbB`) sin exportar antes una copia.
 - `db/seed_demo.sql`, `db/seed_gestion_demo.sql` y `db/test_flow.sql` NUNCA contra la BD de producción.
-- Excel / BC3 / PDF reales de clientes (mediciones, presupuestos) NUNCA en el repo (es público): solo `tests/fixtures/` ficticios.
+- Excel / BC3 / PZH / PDF reales de clientes o arquitectos (mediciones, presupuestos) NUNCA en el repo (es público): solo `tests/fixtures/` ficticios.
+- El libro de precios del COAATMCA (PDF) y cualquier extracción suya (JSON, XLSX, SQL) NUNCA en el repo: es una publicación del colegio.
 
 ## Reglas de revisión (antes de dar algo por hecho)
 

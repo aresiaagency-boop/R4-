@@ -1,0 +1,68 @@
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+                        Libro de precios de ejemplo (ficticio)
+
+               • REPARACIONES •
+REPARACIONES                      Hormigón
+EJR010   m²      Reparación de hormigón armado de ejemplo, con saneado de la zona dañada y pasivado de                         51,36
+                 armaduras; con mortero de reparación de ejemplo.
+         mo-of1          0,800 h   Oficial 1ª de ejemplo                                                                         30,00       24,00
+         mt-mort         10,000 kg  Mortero de reparación de ejemplo                                                               2,00       20,00
+         mq-mart         0,500 h   Martillo de ejemplo                                                                            8,00        4,00
+         %               7,000 %   Medios auxiliares                                                                             48,00        3,36
+EJR020b m²       Reparación de canto de forjado de ejemplo con el precio pegado al texto de la descripción GL 1.234,50
+                 segunda línea del texto de la partida de ejemplo.
+         mt-piez         1,000 u   Pieza especial de ejemplo                                                                   1.200,00    1.200,00
+         mo-of1          0,500 h   Oficial 1ª de ejemplo                                                                         30,00       15,00
+ REPARACIONES                                                                                                                         Hormigón
+                                                                                                                              Página 2
+         %               1,600 %   Medios auxiliares                                                                          1.215,00       19,50
+
+ Refuerzos
+EJF010   m       Refuerzo de vigueta de ejemplo                                                                                          40,00
+         mo-cerr         1,000 h   Oficial cerrajero de ejemplo                                                                  40,00       40,00
+EJF020   u       Partida alzada de ejemplo sin descompuesto                                                                             100,00
+
+PUBLICIDAD DE EJEMPLO QUE NO ES UNA PARTIDA 12,50
+
+         • REPARACIONES .......................................................................   1
+          •• Hormigón .........................................................................   1
+          •• Refuerzos ........................................................................   2
