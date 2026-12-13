@@ -83,18 +83,20 @@ function normalizar(p) {
     ubicacion: p.ubicacion || '', cabecera: p.cabecera || '', autor: p.autor || '', fecha: String(p.fecha || hoyISO()).slice(0, 10),
     ajuste_pct: num(p.ajuste_pct), gg_pct: num(p.gg_pct), bi_pct: num(p.bi_pct), iva_pct: vac(p.iva_pct) ? cfgN('presupuesto_iva', 21) : num(p.iva_pct),
     validez_dias: num(p.validez_dias) || cfgN('presupuesto_validez', 30), condiciones: p.condiciones == null ? '' : p.condiciones, notas: p.notas || '',
-    estado: p.estado || 'borrador', obra_id: p.obra_id || null, origen: p.origen || 'plataforma', empresa: p.empresa || null, registrar_partidas: false, capitulos: caps };
+    estado: p.estado || 'borrador', obra_id: p.obra_id || null, origen: p.origen || 'plataforma', empresa: p.empresa || null, registrar_partidas: false,
+    ampliacion_de: p.ampliacion_de || null, ampliacion_de_codigo: p.ampliacion_de_codigo || '', oportunidad_id: p.oportunidad_id || null, capitulos: caps };
 }
 const nuevoBorrador = () => normalizar({ codigo: D().serie_siguiente || '', estado: 'borrador', cabecera: 'PRESUPUESTO', capitulos: [{ numero: '1', titulo: '', lineas: [] }],
   condiciones: cfg('presupuesto_condiciones', ''), gg_pct: cfgN('presupuesto_gg', 0), bi_pct: cfgN('presupuesto_bi', 0), iva_pct: cfgN('presupuesto_iva', 21), validez_dias: cfgN('presupuesto_validez', 30) });
 const limpia = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined && v !== null && v !== ''));
 const sinNulos = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined && v !== null));
 function payload(x) {   // los textos van aunque estén vacíos: así se puede borrar un campo
-  return sinNulos({ op: 'presupuesto_set', id: x.id || undefined, codigo: x.id || !x.codigoManual ? undefined : (String(x.codigo || '').trim() || undefined), titulo: String(x.titulo || '').trim(),
+  return sinNulos({ op: 'presupuesto_set', id: x.id || undefined, codigo: x.id || !x.codigoManual || x.ampliacion_de ? undefined : (String(x.codigo || '').trim() || undefined), titulo: String(x.titulo || '').trim(),
     cliente_id: x.cliente_id || (x.id ? '' : undefined),
     ubicacion: x.ubicacion, cabecera: x.cabecera, autor: x.autor, fecha: /^\d{4}-\d{2}-\d{2}$/.test(x.fecha || '') ? x.fecha : undefined, ajuste_pct: num(x.ajuste_pct), gg_pct: num(x.gg_pct), bi_pct: num(x.bi_pct),
     iva_pct: num(x.iva_pct), validez_dias: Math.min(365, Math.max(1, Math.round(num(x.validez_dias) || 30))), condiciones: x.condiciones, notas: x.notas,
     origen: x.id ? undefined : x.origen, registrar_partidas: x.registrar_partidas || undefined,
+    oportunidad_id: x.id ? undefined : (x.oportunidad_id || undefined), ampliacion_de: x.id ? undefined : (x.ampliacion_de || undefined),
     capitulos: x.capitulos.map((c) => ({ numero: c.numero, titulo: c.titulo, memoria: c.memoria, faltas: c.faltas,
       lineas: c.lineas.filter((l) => String(l.descripcion).trim()).map((l) => sinNulos({ partida_id: l.partida_id || undefined, codigo: l.codigo, descripcion: l.descripcion, descripcion_larga: l.descripcion_larga,
         unidad: l.unidad, cantidad: r6(num(l.cantidad)), precio: num(l.precio), material_pct: num(l.material_pct), jornadas_ud: num(l.jornadas_ud),
@@ -113,14 +115,17 @@ async function obtener(id) {
   if (!isLive()) {
     const p = DEMO.presupuestos.find((x) => String(x.id) === String(id)); if (!p) throw new Error('presupuesto no encontrado');
     const c = R.clientesDe(DEMO).find((y) => String(y.id) === String(p.cliente_id)) || {};
-    const x = JSON.parse(JSON.stringify({ ...p, cliente_nombre: c.nombre, cliente_empresa: c.empresa, empresa: empresaCfg() }));
+    const x = JSON.parse(JSON.stringify({ ...p, cliente_nombre: c.nombre, cliente_empresa: c.empresa, empresa: empresaCfg(),
+      ampliacion_de_codigo: p.ampliacion_de ? (DEMO.presupuestos.find((y) => y.id === Number(p.ampliacion_de)) || {}).codigo || '' : '' }));
     return R.esCliente() ? paraCliente(x) : x;
   }
   return (await llamar({ op: 'presupuesto_get', id: Number(id) })).presupuesto;
 }
 async function abrir(id) {
-  ui.tab = 'lista'; ui.busq = null; ui.borrar = null; ui.pendiente = null; ui.det = new Set(); ui.mem = new Set();
-  if (id === 'nuevo') { ui.id = 'nuevo'; ui.draft = nuevoBorrador(); ui.sucio = false; return; }
+  ui.tab = 'lista'; ui.busq = null; ui.borrar = null; ui.pendiente = null; ui.det = new Set(); ui.mem = new Set(); ui.copiaDe = null;
+  ui.modo = isLive(); ui.auto = true;   // se abre uno concreto: la primera pintada de la sección no lo cambia por el primero de la lista
+  if (id === 'nuevo') { if (ui.id && ui.id !== 'nuevo') ui.volver = ui.id; ui.id = 'nuevo'; ui.draft = nuevoBorrador(); ui.sucio = false; return; }
+  ui.volver = null;
   const mismo = String(ui.id) === String(id); ui.id = id; if (!mismo) ui.draft = null; ui.cargando = true;
   try { const p = await obtener(id); if (String(ui.id) !== String(id)) return; ui.draft = normalizar(p); ui.sucio = false; }
   catch (e) { toast('No se pudo abrir el presupuesto: ' + e.message); ui.id = null; ui.draft = null; }
@@ -140,6 +145,43 @@ async function guardar() {
   } catch (e) { ui.busy = false; toast('No se pudo guardar: ' + e.message); render(); }
 }
 
+// un borrador nuevo (o una copia) que no se quiere: se tira y se vuelve al presupuesto de antes
+function cancelarNuevo() {
+  const v = ui.volver || ((D().presupuestos || [])[0] || {}).id || null;
+  Object.assign(ui, { sucio: false, pendiente: null, copiaDe: null, volver: null, id: null, draft: null, busq: null });
+  if (v) abrir(v); render(); window.scrollTo({ top: 0 });
+}
+function borradorNuevo(x, volver) {
+  Object.assign(ui, { tab: 'lista', busq: null, borrar: null, pendiente: null, det: new Set(), mem: new Set(), copiaDe: null, volver: volver || (ui.id && ui.id !== 'nuevo' ? ui.id : null), id: 'nuevo', draft: x, sucio: false, cargando: false,
+    modo: isLive(), auto: true });
+  G.ir('#presupuestos'); window.scrollTo({ top: 0 });
+}
+const conCambios = (fn) => { if (ui.sucio && ui.draft && editable()) { ui.tab = 'lista'; ui.pendiente = fn; G.ir('#presupuestos'); toast('Antes, guarda o descarta los cambios de ' + (ui.draft.codigo || 'este presupuesto') + '.'); return; } fn(); };
+// ampliación de presupuesto: trabajos no previstos que se valoran aparte y, aceptados, suman a la misma obra (R4-26085-A1)
+function ampliar(id) {
+  conCambios(async () => {
+    try {
+      const p = normalizar(await obtener(id));
+      if (p.ampliacion_de) return toast('Una ampliación no se amplía: amplía el presupuesto original ' + (p.ampliacion_de_codigo || '') + '.');
+      if (p.estado !== 'aceptado' || !p.obra_id) return toast('Solo se amplía un presupuesto aceptado que ya tiene obra.');
+      const n = (D().presupuestos || []).filter((y) => String(y.ampliacion_de) === String(p.id)).length + 1;
+      borradorNuevo(normalizar({ codigo: p.codigo + '-A' + n, titulo: 'Ampliación ' + n + ' · ' + p.titulo, cliente_id: p.cliente_id, cliente_nombre: p.cliente_nombre, cliente_empresa: p.cliente_empresa,
+        ubicacion: p.ubicacion, cabecera: 'AMPLIACIÓN Nº ' + n + ' DEL PRESUPUESTO ' + p.codigo, estado: 'borrador', ampliacion_de: p.id, ampliacion_de_codigo: p.codigo,
+        ajuste_pct: p.ajuste_pct, gg_pct: p.gg_pct, bi_pct: p.bi_pct, iva_pct: p.iva_pct, validez_dias: p.validez_dias, condiciones: p.condiciones,
+        capitulos: [{ numero: '1', titulo: 'TRABAJOS NO PREVISTOS EN EL PRESUPUESTO ' + p.codigo, lineas: [] }] }), p.id);
+      const f = $('pp-titulo'); if (f) f.focus();
+    } catch (e) { toast('No se pudo preparar la ampliación: ' + e.message); }
+  });
+}
+// «Presupuestar» desde la tarjeta de una solicitud: el presupuesto queda ligado a ella y su estado se ve en Mission Control
+function nuevoDesde(o) {
+  conCambios(() => {
+    const c = R.clientesDe(D()).find((y) => String(y.id) === String(o.cliente_id)) || {};
+    borradorNuevo(Object.assign(nuevoBorrador(), { titulo: o.titulo || '', cliente_id: o.cliente_id || '', cliente_nombre: c.nombre || '', cliente_empresa: c.empresa || '', ubicacion: o.ubicacion || '', oportunidad_id: o.oportunidad_id || null }));
+    ui.sucio = true; render(); const f = $('pp-titulo'); if (f) f.focus();
+  });
+}
+
 /* ---------- 04 Presupuestos ---------- */
 views.presupuestos = () => {
   if (!perm('ver_presupuestos')) return panel('Presupuestos', vacio('Tu rol no tiene acceso a presupuestos.'));
@@ -154,7 +196,7 @@ function filasLista() {
   const q = sinTildes(ui.filtro), ps = (D().presupuestos || []).filter((p) => (!ui.estado || p.estado === ui.estado)
     && (!q || sinTildes([p.codigo, p.titulo, p.cliente_nombre, p.ubicacion].join(' ')).includes(q)));
   return ps.map((p) => { const e = EST_PRES[p.estado] || [p.estado, '']; const t = p.totales || {};
-    return `<button class="crm-row pp-row" type="button" aria-selected="${String(p.id) === String(ui.id)}" data-p-sel="${p.id}"><span class="pp-row-a"><span class="codigo pp-serie">${e2(p.codigo)}</span>${pill(e[0], e[1])}<b class="pp-row-t mono">${eur.format(num(t.total_con_iva ?? t.total))}</b></span><span class="nm">${e2(p.titulo)}</span><span class="sb">${e2(p.cliente_nombre || 'Sin cliente')} · ${fmtD(p.fecha || p.created_at)}${p.origen && p.origen !== 'plataforma' ? ' · ' + e2(ORIGEN[p.origen] || p.origen) : ''}</span></button>`; }).join('')
+    return `<button class="crm-row pp-row" type="button" aria-selected="${String(p.id) === String(ui.id)}" data-p-sel="${p.id}"><span class="pp-row-a"><span class="codigo pp-serie">${e2(p.codigo)}</span>${pill(p.ampliacion_de && p.estado === 'aceptado' ? 'Aceptada · en la obra' : e[0], e[1])}${p.ampliacion_de ? pill('Ampliación', 'sub') : ''}<b class="pp-row-t mono">${eur.format(num(t.total_con_iva ?? t.total))}</b></span><span class="nm">${e2(p.titulo)}</span><span class="sb">${e2(p.cliente_nombre || 'Sin cliente')} · ${fmtD(p.fecha || p.created_at)}${p.origen && p.origen !== 'plataforma' ? ' · ' + e2(ORIGEN[p.origen] || p.origen) : ''}</span></button>`; }).join('')
     || `<p class="muted" style="padding:16px">${(D().presupuestos || []).length ? 'Ningún presupuesto coincide.' : 'Sin presupuestos todavía.'}</p>`;
 }
 function vistaLista() {
@@ -175,21 +217,32 @@ function editor() {
   const x = ui.draft;
   if (!x) return panel('Presupuesto', vacio(perm('presupuestos') ? 'Elige un presupuesto o crea uno nuevo.' : 'Elige un presupuesto de la lista.'));
   const ed = editable(), dis = ed ? '' : 'disabled', t = totalesPres(x), e = EST_PRES[x.estado] || [x.estado, ''];
-  const pend = ui.pendiente !== null ? `<div class="callout pp-pend">${pill('Cambios sin guardar', 'warn')} <span>¿Qué hacemos con los cambios de <b>${e2(x.codigo)}</b>?</span> <button class="btn primary" type="button" data-p-guardar>Guardar</button> <button class="btn" type="button" data-p-descartar>Descartar</button> <button class="btn" type="button" data-p-seguir>Seguir editando</button></div>` : '';
+  const nuevo = !x.id, amp = !!x.ampliacion_de, copia = nuevo && ui.copiaDe ? ui.copiaDe : null, volverA = nuevo && ui.volver ? (D().presupuestos || []).find((y) => String(y.id) === String(ui.volver)) : null;
+  const queEs = copia ? `la copia de <b>${e2(copia.codigo)}</b>` : amp && nuevo ? `la ampliación de <b>${e2(x.ampliacion_de_codigo)}</b>` : nuevo ? 'el presupuesto nuevo' : `los cambios de <b>${e2(x.codigo)}</b>`;
+  const pend = ui.pendiente !== null ? `<div class="callout pp-pend">${pill(nuevo ? 'Sin guardar' : 'Cambios sin guardar', 'warn')} <span>¿Qué hacemos con ${queEs}${nuevo ? ', que todavía no está guardad' + (copia || amp ? 'a' : 'o') : ''}?</span> <button class="btn primary" type="button" data-p-guardar>${nuevo ? 'Guardar' + (copia ? ' la copia' : amp ? ' la ampliación' : '') : 'Guardar'}</button> <button class="btn" type="button" data-p-descartar>${nuevo ? 'No guardar' + (copia ? ' la copia' : '') : 'Descartar los cambios'}</button> <button class="btn" type="button" data-p-seguir>Seguir editando</button></div>` : '';
+  const txtVolver = 'Cancelar' + (volverA ? ' y volver a ' + volverA.codigo : '');
+  const aviso = ui.pendiente !== null || !nuevo || !ed ? '' : copia ? `<div class="callout pp-copia">${pill('Copia sin guardar', 'warn')} <span>Esto es una <b>copia de ${e2(copia.codigo)}</b>: el original no cambia. Cámbiale lo que haga falta y pulsa <b>Guardar copia</b> (recibirá el nº <b class="mono">${e2(x.codigo || D().serie_siguiente || '')}</b>). Si no la quieres, cancela.</span> <button class="btn primary" type="button" data-p-guardar ${ui.busy ? 'disabled' : ''}>Guardar copia</button> <button class="btn" type="button" data-p-cancelar>${e2(txtVolver)}</button></div>`
+    : amp ? `<div class="callout pp-copia">${pill('Ampliación sin guardar', 'sub')} <span><b>Ampliación de ${e2(x.ampliacion_de_codigo)}</b>: pon solo los trabajos <b>no previstos</b> en el presupuesto original, con sus precios. Al guardarla recibe el nº <b class="mono">${e2(x.codigo)}</b>; cuando el cliente la acepte se suma a la misma obra (importe, jornadas y plazo).</span> <button class="btn primary" type="button" data-p-guardar ${ui.busy ? 'disabled' : ''}>Guardar ampliación</button> <button class="btn" type="button" data-p-cancelar>${e2(txtVolver)}</button></div>` : '';
+  const sols = x.oportunidad_id ? (D().oportunidades || []).find((y) => String(y.id) === String(x.oportunidad_id)) : null;
   const acciones = [
-    ed && `<button class="btn primary" type="button" data-p-guardar ${ui.busy ? 'disabled' : ''}>${ui.busy ? 'Guardando…' : 'Guardar'}</button>`,
+    ed && `<button class="btn primary" type="button" data-p-guardar ${ui.busy ? 'disabled' : ''}>${ui.busy ? 'Guardando…' : copia ? 'Guardar copia' : amp && nuevo ? 'Guardar ampliación' : 'Guardar'}</button>`,
+    ed && nuevo && `<button class="btn" type="button" data-p-cancelar>${e2(txtVolver)}</button>`,
     `<button class="btn" type="button" data-p-doc>Documento R4</button>`,
+    !R.esCliente() && perm('presupuestos') && `<button class="btn" type="button" data-p-sub title="El mismo presupuesto un 20, 25 o 30 % más barato, sin datos del cliente, para dárselo a la subcontrata">Para subcontrata</button>`,
     !R.esCliente() && `<button class="btn" type="button" data-p-exp="xlsx" title="Excel con el formato de R4 (mediciones, precios y resumen)">Excel</button>`,
     !R.esCliente() && `<button class="btn" type="button" data-p-exp="bc3" title="BC3 (FIEBDC-3) para Presto, Arquímedes, TCQ…">BC3</button>`,
     perm('presupuestos') && x.id && `<button class="btn" type="button" data-p-dup>Duplicar</button>`,
     x.id && x.estado === 'borrador' && perm('presupuestos') && `<button class="btn" type="button" data-p-estado="enviado">Marcar enviado</button>`,
-    x.id && ['borrador', 'enviado'].includes(x.estado) && perm('aprobar') && `<label class="small muted pp-ini">Inicio <input type="date" id="pp-ini" value="${addDias(hoyISO(), 7)}"></label><button class="btn primary" type="button" data-p-estado="aceptado">Aceptar y abrir obra</button>`,
+    x.id && ['borrador', 'enviado'].includes(x.estado) && perm('aprobar') && (amp ? `<button class="btn primary" type="button" data-p-estado="aceptado" title="Suma la ampliación a la obra del presupuesto ${e2(x.ampliacion_de_codigo)}">Aceptar ampliación</button>`
+      : `<label class="small muted pp-ini" title="Si aún no se sabe, déjalo vacío: la obra queda «sin planificar» y se le pone día en el Planning">Inicio (opcional) <input type="date" id="pp-ini" value=""></label><button class="btn primary" type="button" data-p-estado="aceptado">Aceptar y abrir obra</button>`),
+    x.id && x.estado === 'aceptado' && x.obra_id && !amp && perm('presupuestos') && `<button class="btn" type="button" data-p-amp title="Trabajos no previstos: se valoran aparte y, aceptados, suman a esta misma obra">+ Ampliación</button>`,
     x.id && ['borrador', 'enviado'].includes(x.estado) && perm('presupuestos') && `<button class="btn" type="button" data-p-estado="rechazado">Rechazado</button>`,
     x.id && x.estado === 'rechazado' && perm('presupuestos') && `<button class="btn" type="button" data-p-estado="borrador">Volver a borrador</button>`,
-    x.obra_id && `<button class="btn" type="button" data-go-obra="${x.obra_id}">Ver obra ${e2(x.codigo)}</button>`
+    x.obra_id && `<button class="btn" type="button" data-go-obra="${x.obra_id}">Ver obra ${e2(amp ? x.ampliacion_de_codigo : x.codigo)}</button>`,
+    amp && x.id && `<button class="btn" type="button" data-p-sel="${x.ampliacion_de}">Ver el original ${e2(x.ampliacion_de_codigo)}</button>`
   ].filter(Boolean).join('');
   const datos = `<div class="pp-datos">
-      <label>Nº de presupuesto<input id="pp-codigo" data-pd="codigo" value="${e2(x.codigo)}" ${x.id || !ed ? 'disabled' : ''} class="mono" placeholder="${e2(D().serie_siguiente || 'R4-AANNN')}"></label>
+      <label>Nº de presupuesto<input id="pp-codigo" data-pd="codigo" value="${e2(x.codigo)}" ${x.id || !ed || amp ? 'disabled' : ''} class="mono" placeholder="${e2(D().serie_siguiente || 'R4-AANNN')}"></label>
       <label>Fecha<input type="date" data-pd="fecha" value="${e2(x.fecha)}" ${dis}></label>
       <label>Validez (días)<input data-pd="validez_dias" value="${e2(x.validez_dias)}" inputmode="numeric" ${dis}></label>
       <label class="w2">Obra / trabajo<input id="pp-titulo" data-pd="titulo" value="${e2(x.titulo)}" ${dis} placeholder="Reparación de forjado de garaje" required></label>
@@ -198,9 +251,11 @@ function editor() {
       <label>Mediciones de<input data-pd="autor" value="${e2(x.autor)}" ${dis} placeholder="Arquitecto / aparejador / ingeniero"></label>
       <label class="w3">Título del documento<input data-pd="cabecera" value="${e2(x.cabecera)}" ${dis} placeholder="PRESUPUESTO · MEDICIONES PARA REPARACIÓN DE…"></label>
       <label class="w3">Notas internas (no salen en el documento)<input data-pd="notas" value="${e2(x.notas)}" ${dis}></label></div>`;
-  return `${pend}<div class="pp-barra" id="pp-barra">${barraHTML(x, t)}</div>
-    ${panel(`Presupuesto <span class="mono">${e2(x.codigo || 'nuevo')}</span>`, `<div class="row pp-acciones">${acciones}</div>${datos}`,
-      `${pill(e[0], e[1])}${x.origen && x.origen !== 'plataforma' ? pill(ORIGEN[x.origen] || x.origen) : ''}<span id="pp-sucio">${ui.sucio ? pill('Sin guardar', 'warn') : ''}</span>`)}
+  const hijas = x.id && !amp ? (D().presupuestos || []).filter((y) => String(y.ampliacion_de) === String(x.id)) : [];
+  const ligas = `${sols ? `<p class="pp-liga muted small">${pill('Solicitud', 'info')} ${e2(sols.titulo)}${sols.cliente_nombre ? ' · ' + e2(sols.cliente_nombre) : ''} — su estado se sigue en Mission Control.</p>` : ''}${hijas.length ? `<p class="pp-liga muted small">${pill('Ampliaciones', 'sub')} ${hijas.map((y) => `<button type="button" class="link" data-p-sel="${y.id}"><span class="mono">${e2(y.codigo)}</span> · ${e2((EST_PRES[y.estado] || [y.estado])[0].replace(' · en Obras', ''))}</button>`).join(' · ')}</p>` : ''}`;
+  return `${pend}${aviso}<div class="pp-barra" id="pp-barra">${barraHTML(x, t)}</div>
+    ${panel(`${amp ? 'Ampliación' : 'Presupuesto'} <span class="mono">${e2(x.codigo || 'nuevo')}</span>`, `<div class="row pp-acciones">${acciones}</div>${ligas}${datos}`,
+      `${pill(amp && x.estado === 'aceptado' ? 'Aceptada · en la obra' : e[0], e[1])}${amp ? pill('Ampliación de ' + x.ampliacion_de_codigo, 'sub') : ''}${copia ? pill('Copia de ' + copia.codigo, 'warn') : ''}${x.origen && x.origen !== 'plataforma' ? pill(ORIGEN[x.origen] || x.origen) : ''}<span id="pp-sucio">${ui.sucio ? pill('Sin guardar', 'warn') : ''}</span>`)}
     ${x.capitulos.map((c, ci) => capHTML(c, ci, ed)).join('')}
     ${ed ? `<div class="row pp-capadd"><button class="btn" type="button" data-p-cap-add>+ Capítulo</button><button class="btn" type="button" data-p-cap-add="sub">+ Subcapítulo</button><button class="btn" type="button" data-p-renum title="Códigos 1.1, 1.2… según su capítulo">Renumerar partidas</button></div>` : ''}
     ${totalesHTML(x, t, ed)}`;
@@ -544,7 +599,7 @@ async function convertir(x, como, base) {
     const sinPrecios = !x.capitulos.some((c) => c.lineas.some((l) => num(l.precio)));
     ui.doc = JSON.parse(JSON.stringify(x)); if (!ui.doc.empresa) ui.doc.empresa = empresaCfg();
     if (!ui.docOptPrev) ui.docOptPrev = { ...ui.docOpt };   // al cerrar se vuelve a las opciones de siempre
-    ui.docOpt = Object.assign({}, ui.docOpt, { med: true, larga: true, soloMed: sinPrecios, conv: x.conv || null }); pintarDoc();
+    ui.docOpt = Object.assign({}, ui.docOpt, { med: true, larga: true, soloMed: sinPrecios, conv: x.conv || null, sub: null }); pintarDoc();
   } catch (e) { toast('No se pudo convertir: ' + (e.message || e)); }
   finally { ui.convirtiendo = false; }
 }
@@ -635,7 +690,15 @@ function capsTop(caps) {
   const tops = []; caps.forEach((c) => { const k = raizDe(c.numero); let t = tops.find((o) => o.k === k); if (!t) { t = { k, titulo: '', importe: 0 }; tops.push(t); } if (nivel(c.numero) === 1 || !t.titulo) t.titulo = nivel(c.numero) === 1 ? c.titulo : (t.titulo || c.titulo); t.importe = r2(t.importe + subCap(c)); });
   return tops;
 }
+// versión para la subcontrata: el mismo presupuesto un X % más barato sobre lo que paga el cliente (antes de IVA), sin datos del cliente
+// ni GG/BI a la vista; con «solo mano de obra» cada precio se queda en su parte de mano de obra (el material lo pone R4)
+function paraSub(p, sb) {
+  const x = JSON.parse(JSON.stringify(p)), f = (1 + num(p.ajuste_pct) / 100) * (1 + (num(p.gg_pct) + num(p.bi_pct)) / 100) * (1 - num(sb.pct) / 100);
+  x.capitulos.forEach((c) => { c.faltas = ''; c.lineas.forEach((l) => { l.precio = r2(num(l.precio) * f * (sb.soloMO ? 1 - Math.min(100, Math.max(0, num(l.material_pct))) / 100 : 1)); }); });
+  return Object.assign(x, { ajuste_pct: 0, gg_pct: 0, bi_pct: 0, cliente_nombre: '', cliente_empresa: '', condiciones: '', autor: '', fecha: hoyISO() });
+}
 function docHTML(p, o) {
+  const sb = o.sub && !o.soloMed && !o.conv ? o.sub : null; if (sb) p = paraSub(p, sb);
   const emp = p.empresa || empresaCfg(), t = totalesPres(p), sm = !!o.soloMed, med = o.med || sm, cols = sm ? 9 : med ? 11 : 6;   // sm: solo mediciones (sin precios)
   const cv = o.conv || null, soloPEM = cv && !cv.k;   // cv: conversión del archivo del técnico (sin membrete, validez, condiciones ni firmas de R4)
   const caps = p.capitulos, tops = capsTop(caps);
@@ -665,49 +728,69 @@ function docHTML(p, o) {
       const tp = tops.find((x) => x.k === top); cuerpo += `<p class="d-captot">TOTAL CAPÍTULO ${e2(top)} · ${e2(tp.titulo)}<span>${fE(tp.importe)}</span></p>`;
     }
   });
-  const cond = String(p.condiciones || cfg('presupuesto_condiciones', '')).split('\n').map((s) => s.trim()).filter(Boolean);
+  const cond = sb ? ['Precios por unidad de obra realmente ejecutada, medida y conformada por ' + (emp.nombre || 'R4') + '.',
+      sb.soloMO ? 'Solo mano de obra, herramienta y medios propios: el material lo suministra ' + (emp.nombre || 'R4') + '.' : 'Incluye mano de obra, material, herramienta y medios auxiliares.',
+      'La subcontrata cumple la normativa de prevención de riesgos laborales y aporta su documentación antes de empezar.', 'IVA no incluido.']
+    : String(p.condiciones || cfg('presupuesto_condiciones', '')).split('\n').map((s) => s.trim()).filter(Boolean);
   return `${cv ? `<header class="d-cab d-conv"><div class="d-emp"><b>Conversión de «${e2(cv.origen)}»</b><br>Mismo contenido que el archivo recibido: capítulos, partidas, mediciones y precios del técnico</div></header>`
     : `<header class="d-cab"><img src="assets/r4-logo-ink.svg" alt="R4 Rehabilitación de Estructuras" width="230" height="48">
       <div class="d-emp"><b>${e2(emp.nombre || 'R4 Rehabilitación de Estructuras')}</b>${emp.cif ? '<br>CIF ' + e2(emp.cif) : ''}${emp.direccion ? '<br>' + e2(emp.direccion) : ''}${emp.telefonos ? '<br>Tel. ' + e2(emp.telefonos) : ''}${emp.email || emp.web ? '<br>' + [emp.email, emp.web].filter(Boolean).map(e2).join(' · ') : ''}</div></header>`}
-    <div class="d-tit"><div><span class="d-k">${sm ? 'MEDICIONES' : cv ? 'MEDICIONES Y PRESUPUESTO' : 'PRESUPUESTO'}</span><span class="d-serie">${e2(p.codigo || (sm || cv ? '' : 'BORRADOR'))}</span></div><div class="d-fecha">${fechaLarga(p.fecha)}${sm || cv ? '' : `<br><span>Validez de la oferta: ${num(p.validez_dias) || 30} días</span>`}</div></div>
-    <dl class="d-datos">${cliente ? `<div><dt>Cliente</dt><dd>${e2(cliente)}</dd></div>` : ''}<div><dt>Obra</dt><dd>${e2(p.titulo)}</dd></div>${p.ubicacion ? `<div><dt>Ubicación</dt><dd>${e2(p.ubicacion)}</dd></div>` : ''}${p.autor ? `<div><dt>Mediciones</dt><dd>${e2(p.autor)}</dd></div>` : ''}</dl>
-    ${p.cabecera ? `<h1 class="d-cabecera">${e2(p.cabecera)}</h1>` : ''}
+    <div class="d-tit"><div><span class="d-k">${sm ? 'MEDICIONES' : cv ? 'MEDICIONES Y PRESUPUESTO' : sb ? 'SUBCONTRATA' : 'PRESUPUESTO'}</span><span class="d-serie">${e2(p.codigo || (sm || cv ? '' : 'BORRADOR'))}</span></div><div class="d-fecha">${fechaLarga(p.fecha)}${sm || cv || sb ? '' : `<br><span>Validez de la oferta: ${num(p.validez_dias) || 30} días</span>`}</div></div>
+    <dl class="d-datos">${cliente ? `<div><dt>Cliente</dt><dd>${e2(cliente)}</dd></div>` : ''}<div><dt>Obra</dt><dd>${e2(p.titulo)}</dd></div>${p.ubicacion ? `<div><dt>Ubicación</dt><dd>${e2(p.ubicacion)}</dd></div>` : ''}${p.autor ? `<div><dt>Mediciones</dt><dd>${e2(p.autor)}</dd></div>` : ''}${sb ? `<div><dt>Alcance</dt><dd>${sb.soloMO ? 'Mano de obra (el material lo suministra ' + e2(emp.nombre || 'R4') + ')' : 'Mano de obra y material'}</dd></div>` : ''}</dl>
+    ${sb ? '<h1 class="d-cabecera">MEDICIONES Y PRECIOS PARA LA SUBCONTRATA</h1>' : p.cabecera ? `<h1 class="d-cabecera">${e2(p.cabecera)}</h1>` : ''}
     ${cuerpo}
     ${sm ? '' : `<section class="d-resumen"><h2>RESUMEN DE CAPÍTULOS</h2><table class="d-res"><tbody>${tops.map((x) => `<tr><td>CAP. ${e2(x.k)}</td><td>${e2(x.titulo)}</td><td class="n">${fE(x.importe)}</td><td class="n pc">${t.pem ? fN(x.importe * 100 / t.pem, 1) + ' %' : ''}</td></tr>`).join('')}</tbody></table>
-      <table class="d-tot"><tbody><tr${soloPEM ? ' class="total"' : ''}><th>Presupuesto de ejecución material</th><td>${fE(t.pem)}</td></tr>
-        ${soloPEM ? '' : `${t.ajuste ? `<tr><th>${t.ajuste > 0 ? 'Ajuste por condiciones de ejecución' : 'Descuento'} (${fN(p.ajuste_pct, 1)} %)</th><td>${fE(t.ajuste)}</td></tr>` : ''}
+      <table class="d-tot"><tbody>${sb ? `<tr class="total"><th>TOTAL A SUBCONTRATAR (IVA no incluido)</th><td>${fE(t.base)}</td></tr>` : `<tr${soloPEM ? ' class="total"' : ''}><th>Presupuesto de ejecución material</th><td>${fE(t.pem)}</td></tr>`}
+        ${soloPEM || sb ? '' : `${t.ajuste ? `<tr><th>${t.ajuste > 0 ? 'Ajuste por condiciones de ejecución' : 'Descuento'} (${fN(p.ajuste_pct, 1)} %)</th><td>${fE(t.ajuste)}</td></tr>` : ''}
         ${t.gg ? `<tr><th>Gastos generales (${fN(p.gg_pct, 1)} %)</th><td>${fE(t.gg)}</td></tr>` : ''}${t.bi ? `<tr><th>Beneficio industrial (${fN(p.bi_pct, 1)} %)</th><td>${fE(t.bi)}</td></tr>` : ''}
         <tr class="sep"><th>${t.gg || t.bi ? 'Presupuesto de ejecución por contrata' : 'Base imponible'}</th><td>${fE(t.base)}</td></tr><tr><th>IVA (${fN(p.iva_pct, 0)} %)</th><td>${fE(t.iva)}</td></tr>
         <tr class="total"><th>TOTAL PRESUPUESTO</th><td>${fE(t.total_con_iva)}</td></tr>`}</tbody></table>
-      ${soloPEM ? '<p class="d-letras">El archivo no trae gastos generales, beneficio industrial ni IVA: se indica solo el presupuesto de ejecución material.</p>' : `<p class="d-letras">Asciende el presente presupuesto a la expresada cantidad de <b>${e2(letrasImporte(t.total_con_iva))}</b> (IVA incluido).</p>`}</section>
+      ${sb ? `<p class="d-letras">Asciende el importe a subcontratar a la expresada cantidad de <b>${e2(letrasImporte(t.base))}</b> (IVA no incluido).</p>` : soloPEM ? '<p class="d-letras">El archivo no trae gastos generales, beneficio industrial ni IVA: se indica solo el presupuesto de ejecución material.</p>' : `<p class="d-letras">Asciende el presente presupuesto a la expresada cantidad de <b>${e2(letrasImporte(t.total_con_iva))}</b> (IVA incluido).</p>`}</section>
     ${!cv && cond.length ? `<section class="d-cond"><h2>CONDICIONES</h2><ol>${cond.map((x) => `<li>${e2(x)}</li>`).join('')}</ol></section>` : ''}
-    ${cv ? '' : `<section class="d-firmas"><div><span>Por ${e2(emp.nombre || 'R4 Rehabilitación de Estructuras')}</span></div><div><span>Conforme, el cliente</span><small>Nombre, DNI y fecha</small></div></section>`}`}
-    <footer class="d-pie">${cv ? 'Conversión · ' + e2(cv.origen) : e2(emp.nombre || 'R4') + ' · ' + e2(p.codigo || '')} · ${e2(p.titulo)}</footer>`;
+    ${cv ? '' : `<section class="d-firmas"><div><span>Por ${e2(emp.nombre || 'R4 Rehabilitación de Estructuras')}</span></div><div><span>Conforme, ${sb ? 'la subcontrata' : 'el cliente'}</span><small>Nombre, ${sb ? 'CIF' : 'DNI'} y fecha</small></div></section>`}`}
+    <footer class="d-pie">${cv ? 'Conversión · ' + e2(cv.origen) : e2(emp.nombre || 'R4') + (sb ? ' · Subcontrata' : '') + ' · ' + e2(p.codigo || '')} · ${e2(p.titulo)}</footer>`;
 }
 function pintarDoc() {
   let el = $('r4-doc');
-  if (!el) { el = document.createElement('div'); el.id = 'r4-doc'; el.className = 'r4doc'; el.setAttribute('role', 'dialog'); el.setAttribute('aria-modal', 'true'); el.setAttribute('aria-label', 'Documento del presupuesto'); document.body.appendChild(el); el.addEventListener('click', clickDoc); }
+  if (!el) { el = document.createElement('div'); el.id = 'r4-doc'; el.className = 'r4doc'; el.setAttribute('role', 'dialog'); el.setAttribute('aria-modal', 'true'); el.setAttribute('aria-label', 'Documento del presupuesto'); document.body.appendChild(el); el.addEventListener('click', clickDoc);
+    el.addEventListener('change', (e) => { if (e.target.id !== 'pdoc-sub-pct' || !ui.docOpt.sub) return; const n = numES(e.target.value); ui.docOpt.sub.pct = Number.isFinite(n) ? Math.min(90, Math.max(0, Math.round(n * 100) / 100)) : 20; repintarDoc(); }); }
   const p = ui.doc, o = ui.docOpt, cliente = R.esCliente();
   const tog = (k, t) => `<button type="button" class="btn sm" data-pdoc-opt="${k}" aria-pressed="${!!o[k]}">${t}</button>`;
-  el.innerHTML = `<div class="r4doc-bar"><b class="mono">${e2(p.codigo || (o.conv ? 'Conversión' : 'Presupuesto'))}</b><span class="r4doc-opt">${tog('med', 'Mediciones')}${tog('larga', 'Texto de partidas')}${cliente ? '' : tog('faltas', 'Notas «Falta»')}</span>
-    <button type="button" class="btn primary" data-pdoc-print>Imprimir / PDF</button><button type="button" class="btn" data-pdoc-close aria-label="Cerrar documento">Cerrar</button></div>
+  const sb = !cliente && o.sub && !o.soloMed && !o.conv ? o.sub : null, tc = sb ? totalesPres(p) : null, ts = sb ? totalesPres(paraSub(p, sb)) : null;
+  const subBar = !sb ? '' : `<div class="r4doc-sub"><b>Para la subcontrata</b><span class="seg" role="group" aria-label="Rebaja sobre el precio del cliente">${[20, 25, 30].map((n) => `<button type="button" data-pdoc-sub="${n}" aria-pressed="${num(sb.pct) === n}">−${n} %</button>`).join('')}</span>
+      <label class="small">Otro % <input id="pdoc-sub-pct" inputmode="decimal" value="${e2(String(sb.pct).replace('.', ','))}" size="4" aria-label="Rebaja en tanto por ciento"></label>
+      <button type="button" class="btn sm" data-pdoc-submo aria-pressed="${!!sb.soloMO}" title="La subcontrata pone solo la mano de obra; el material lo pone R4">Solo mano de obra</button>
+      <span class="r4doc-sub-n">Cliente <b>${fE(tc.base)}</b> · Subcontrata${sb.soloMO ? ' (solo mano de obra)' : ''} <b>${fE(ts.base)}</b> · ${sb.soloMO ? 'el material lo compra R4 aparte' : `Queda para R4 <b>${fE(r2(tc.base - ts.base))}</b>${tc.base ? ' (' + fN((tc.base - ts.base) * 100 / tc.base, 1) + ' %)' : ''}`} <small>— esta línea no se imprime</small></span></div>`;
+  el.innerHTML = `<div class="r4doc-bar"><b class="mono">${e2(p.codigo || (o.conv ? 'Conversión' : 'Presupuesto'))}</b><span class="r4doc-opt">${tog('med', 'Mediciones')}${tog('larga', 'Texto de partidas')}${cliente || sb ? '' : tog('faltas', 'Notas «Falta»')}</span>
+    <button type="button" class="btn primary" data-pdoc-print>Imprimir / PDF</button><button type="button" class="btn" data-pdoc-close aria-label="Cerrar documento">Cerrar</button>${subBar}</div>
     <div class="r4doc-scroll"><article class="hoja">${docHTML(p, cliente ? { ...o, faltas: false } : o)}</article></div>`;
   let st = $('r4-doc-page'); if (!st) { st = document.createElement('style'); st.id = 'r4-doc-page'; document.head.appendChild(st); }
-  const pie = String(o.conv ? 'Conversión · ' + (o.conv.origen || '') : ((p.empresa || empresaCfg()).nombre || 'R4') + (o.soloMed ? ' · Mediciones ' : ' · Presupuesto ') + (p.codigo || '')).replace(/["\\\n]/g, ' ');
+  const pie = String(o.conv ? 'Conversión · ' + (o.conv.origen || '') : ((p.empresa || empresaCfg()).nombre || 'R4') + (o.soloMed ? ' · Mediciones ' : sb ? ' · Subcontrata ' : ' · Presupuesto ') + (p.codigo || '')).replace(/["\\\n]/g, ' ');
   st.textContent = `@media print { @page { size: A4; margin: 13mm 11mm 15mm; @bottom-left { content: "${pie}"; font: 7.5pt Arial, sans-serif; color: #6b6b6b; } @bottom-right { content: "Página " counter(page) " de " counter(pages); font: 7.5pt Arial, sans-serif; color: #6b6b6b; } } }`;
   el.hidden = false; document.body.classList.add('con-doc');
   const c = el.querySelector('[data-pdoc-close]'); if (c) c.focus();
 }
 function cerrarDoc() { const el = $('r4-doc'); if (el) el.hidden = true; document.body.classList.remove('con-doc'); ui.doc = null; if (ui.docOptPrev) { ui.docOpt = ui.docOptPrev; ui.docOptPrev = null; } }
+function repintarDoc() { const s = $('r4-doc').querySelector('.r4doc-scroll'), y = s ? s.scrollTop : 0; pintarDoc(); const s2 = $('r4-doc').querySelector('.r4doc-scroll'); if (s2) s2.scrollTop = y; }
 function clickDoc(e) {
-  const b = e.target.closest('[data-pdoc-print],[data-pdoc-close],[data-pdoc-opt]'); if (!b) return;
+  const b = e.target.closest('[data-pdoc-print],[data-pdoc-close],[data-pdoc-opt],[data-pdoc-sub],[data-pdoc-submo]'); if (!b) return;
   if (b.dataset.pdocClose !== undefined) return cerrarDoc();
   if (b.dataset.pdocPrint !== undefined) return window.print();
-  ui.docOpt[b.dataset.pdocOpt] = !ui.docOpt[b.dataset.pdocOpt]; const s = $('r4-doc').querySelector('.r4doc-scroll'), y = s ? s.scrollTop : 0; pintarDoc(); const s2 = $('r4-doc').querySelector('.r4doc-scroll'); if (s2) s2.scrollTop = y;
+  if (b.dataset.pdocSub && ui.docOpt.sub) { ui.docOpt.sub.pct = Number(b.dataset.pdocSub); return repintarDoc(); }
+  if (b.dataset.pdocSubmo !== undefined && ui.docOpt.sub) { ui.docOpt.sub.soloMO = !ui.docOpt.sub.soloMO; return repintarDoc(); }
+  ui.docOpt[b.dataset.pdocOpt] = !ui.docOpt[b.dataset.pdocOpt]; repintarDoc();
+}
+// documento para la subcontrata (del borrador abierto): −20 % por defecto, se cambia en la barra del documento
+function verSub() {
+  if (!ui.draft || R.esCliente()) return;
+  if (ui.docOptPrev) { ui.docOpt = ui.docOptPrev; ui.docOptPrev = null; }
+  ui.docOptPrev = { ...ui.docOpt };
+  ui.docOpt = Object.assign({}, ui.docOpt, { soloMed: false, conv: null, faltas: false, sub: { pct: (ui.subUlt || {}).pct ?? 20, soloMO: !!(ui.subUlt || {}).soloMO } });
+  ui.subUlt = ui.docOpt.sub; ui.doc = JSON.parse(JSON.stringify(ui.draft)); if (!ui.doc.empresa) ui.doc.empresa = empresaCfg(); pintarDoc();
 }
 async function verDoc(id) {
   if (ui.docOptPrev) { ui.docOpt = ui.docOptPrev; ui.docOptPrev = null; }
-  ui.docOpt.soloMed = false; ui.docOpt.conv = null;
+  ui.docOpt.soloMed = false; ui.docOpt.conv = null; ui.docOpt.sub = null;
   try { ui.doc = id === undefined || id === '' ? JSON.parse(JSON.stringify(ui.draft)) : normalizar(await obtener(id)); if (!ui.doc) return; if (!ui.doc.empresa) ui.doc.empresa = empresaCfg(); pintarDoc(); }
   catch (e) { toast('No se pudo abrir el documento: ' + e.message); }
 }
@@ -753,7 +836,7 @@ async function copiarAR4(id) {
 }
 
 view.addEventListener('click', (e) => {
-  const t = e.target.closest('[data-p-tab],[data-p-tab-go],[data-p-nuevo],[data-p-sel],[data-p-guardar],[data-p-descartar],[data-p-seguir],[data-p-doc],[data-p-dup],[data-p-estado],[data-p-cap-add],[data-p-cap-up],[data-p-cap-down],[data-p-cap-del],[data-p-cap-mem],[data-p-lin-add],[data-p-lin-up],[data-p-lin-down],[data-p-lin-del],[data-p-lin-det],[data-p-lin-auto],[data-p-lin-r4],[data-p-med-add],[data-p-med-pct],[data-p-med-del],[data-p-renum],[data-p-buscar],[data-p-busq-cerrar],[data-p-pick],[data-p-fuente],[data-p-ref],[data-p-cap],[data-p-fam],[data-p-pt-det],[data-p-pt-save],[data-p-copiar-r4],[data-p-imp-med-pegar],[data-p-imp-lib-pegar],[data-p-imp-lib-ok],[data-p-imp-reset],[data-p-lib-dest],[data-p-conv],[data-p-exp],[data-p-copiar-msg]');
+  const t = e.target.closest('[data-p-tab],[data-p-tab-go],[data-p-nuevo],[data-p-sel],[data-p-guardar],[data-p-descartar],[data-p-seguir],[data-p-doc],[data-p-dup],[data-p-cancelar],[data-p-amp],[data-p-sub],[data-p-estado],[data-p-cap-add],[data-p-cap-up],[data-p-cap-down],[data-p-cap-del],[data-p-cap-mem],[data-p-lin-add],[data-p-lin-up],[data-p-lin-down],[data-p-lin-del],[data-p-lin-det],[data-p-lin-auto],[data-p-lin-r4],[data-p-med-add],[data-p-med-pct],[data-p-med-del],[data-p-renum],[data-p-buscar],[data-p-busq-cerrar],[data-p-pick],[data-p-fuente],[data-p-ref],[data-p-cap],[data-p-fam],[data-p-pt-det],[data-p-pt-save],[data-p-copiar-r4],[data-p-imp-med-pegar],[data-p-imp-lib-pegar],[data-p-imp-lib-ok],[data-p-imp-reset],[data-p-lib-dest],[data-p-conv],[data-p-exp],[data-p-copiar-msg]');
   if (!t) return;
   const ds = t.dataset, x = ui.draft;
   if (ds.pTabGo) { ui.tab = ds.pTabGo; return setTimeout(render, 0); }
@@ -761,7 +844,16 @@ view.addEventListener('click', (e) => {
   if (ds.pNuevo !== undefined) return salir(() => { abrir('nuevo'); render(); const f = $('pp-titulo'); if (f) f.focus(); });
   if (ds.pSel) return salir(() => { abrir(Number(ds.pSel)); render(); });
   if (ds.pGuardar !== undefined) { const fn = ui.pendiente; return guardar().then(() => { if (typeof fn === 'function' && !ui.sucio) fn(); }); }
-  if (ds.pDescartar !== undefined) { const fn = ui.pendiente; ui.pendiente = null; ui.sucio = false; if (typeof fn === 'function') fn(); else render(); return; }
+  if (ds.pDescartar !== undefined) {   // nuevo o copia: se tira el borrador; uno guardado: se recargan sus datos de la BD
+    const fn = ui.pendiente, id = ui.id; ui.pendiente = null; ui.sucio = false;
+    if (id === 'nuevo') Object.assign(ui, { id: null, draft: null, copiaDe: null });
+    if (typeof fn === 'function') fn(); else if (id === 'nuevo') cancelarNuevo(); else render();
+    if (id !== 'nuevo') obtener(id).then((p) => { if (String(ui.id) === String(id) && !ui.sucio) { ui.draft = normalizar(p); render(); } }).catch(() => {});
+    return;
+  }
+  if (ds.pCancelar !== undefined) return cancelarNuevo();
+  if (ds.pAmp !== undefined) return ui.draft && ampliar(ui.draft.id);
+  if (ds.pSub !== undefined) return verSub();
   if (ds.pSeguir !== undefined) { ui.pendiente = null; render(); return; }
   if (ds.pDoc !== undefined) return verDoc(ds.pDoc);
   if (ds.pConv) { const m = ui.imp.med; if (!m || !m.datos) return; const f = $('p-imp-med-form'); return convertir(presDesdeMed(m, f ? new FormData(f) : null, true), ds.pConv, m.nombre); }
@@ -786,12 +878,21 @@ view.addEventListener('click', (e) => {
   if (ds.pImpReset) { if (ds.pImpReset === 'med') ui.imp.med = null; else ui.imp.lib = { destino: (ui.imp.lib || {}).destino || 'libro' }; render(); return; }
   if (ds.pLibDest) { ui.imp.lib = Object.assign(ui.imp.lib || {}, { destino: ds.pLibDest }); render(); return; }
   if (!x) return;
-  if (ds.pDup !== undefined) { const c = JSON.parse(JSON.stringify(x)); Object.assign(c, { id: null, codigo: D().serie_siguiente || '', codigoManual: false, estado: 'borrador', obra_id: null, origen: 'plataforma', titulo: x.titulo + ' (copia)', fecha: hoyISO() }); c.capitulos.forEach((k) => k.lineas.forEach((l) => { l.partida_id = l.partida_id || null; })); ui.id = 'nuevo'; ui.draft = c; ui.sucio = true; render(); toast('Copia lista: revisa y guarda para darle el nº ' + c.codigo + '.'); return; }
+  if (ds.pDup !== undefined) {
+    if (ui.sucio) { toast('Guarda antes los cambios de ' + x.codigo + ' y después duplica.'); return; }
+    const c = JSON.parse(JSON.stringify(x)); Object.assign(c, { id: null, codigo: D().serie_siguiente || '', codigoManual: false, estado: 'borrador', obra_id: null, origen: 'plataforma', titulo: x.titulo + ' (copia)', fecha: hoyISO(), ampliacion_de: null, ampliacion_de_codigo: '', oportunidad_id: null });
+    c.capitulos.forEach((k) => k.lineas.forEach((l) => { l.partida_id = l.partida_id || null; }));
+    Object.assign(ui, { volver: x.id, copiaDe: { id: x.id, codigo: x.codigo }, id: 'nuevo', draft: c, sucio: true, pendiente: null, busq: null }); render(); window.scrollTo({ top: 0, behavior: 'smooth' });
+    toast('Copia de ' + x.codigo + ' abierta, sin guardar: «Guardar copia» o «Cancelar y volver».'); return;
+  }
   if (ds.pEstado) {
     const est = ds.pEstado, ini = ($('pp-ini') || {}).value;
     if (ui.sucio) { toast('Guarda antes los cambios.'); return; }
-    return Promise.resolve(act(Object.assign({ op: 'presupuesto_estado', id: x.id, estado: est }, est === 'aceptado' && ini ? { fecha_inicio: ini } : {}),
-      est === 'aceptado' ? `Presupuesto aceptado: la obra ${x.codigo} ya está en Obras.` : est === 'enviado' ? 'Presupuesto marcado como enviado: el cliente lo ve en su portal.' : 'Presupuesto ' + est + '.')).then(() => abrir(x.id));
+    const amp = !!x.ampliacion_de;
+    return Promise.resolve(act(Object.assign({ op: 'presupuesto_estado', id: x.id, estado: est }, est === 'aceptado' && ini && !amp ? { fecha_inicio: ini } : {}),
+      est === 'aceptado' ? (amp ? `Ampliación ${x.codigo} aceptada: sumada a la obra ${x.ampliacion_de_codigo} (importe, jornadas y plazo).`
+          : `Presupuesto aceptado: la obra ${x.codigo} queda pendiente de inicio${ini ? ', planificada para el ' + fmtD(ini) : ' y sin planificar (ponle día en el Planning)'}.`)
+        : est === 'enviado' ? (amp ? 'Ampliación' : 'Presupuesto') + ' marcado como enviado: el cliente lo ve en su portal.' : est === 'rechazado' ? (amp ? 'Ampliación' : 'Presupuesto') + ' no aceptado.' : 'De vuelta a borrador.')).then(() => abrir(x.id));
   }
   if (ds.pRenum !== undefined) return renumerar();
   if (ds.pCapAdd !== undefined) {
@@ -886,9 +987,14 @@ function demoHook(p, d) {
       let x = p.id ? d.presupuestos.find((y) => y.id === Number(p.id)) : null;
       if (x && !['borrador', 'enviado'].includes(x.estado)) return { ok: false, error: 'solo se editan presupuestos en borrador o enviados' };
       if (!x) {
-        const codigo = p.codigo || G.serieSiguiente(d);
+        const orig = p.ampliacion_de ? d.presupuestos.find((y) => y.id === Number(p.ampliacion_de)) : null;
+        if (p.ampliacion_de && (!orig || orig.estado !== 'aceptado' || !orig.obra_id || orig.ampliacion_de)) return { ok: false, error: 'solo se amplía un presupuesto aceptado con obra' };
+        const codigo = orig ? orig.codigo + '-A' + (d.presupuestos.filter((y) => Number(y.ampliacion_de) === orig.id).length + 1) : p.codigo || G.serieSiguiente(d);
         if (d.presupuestos.some((y) => String(y.codigo).toLowerCase() === String(codigo).toLowerCase())) return { ok: false, error: 'ya existe un presupuesto con el nº ' + codigo };
-        x = { id: G.nid(), codigo, estado: 'borrador', origen: p.origen || 'plataforma', obra_id: null, created_at: new Date().toISOString() }; d.presupuestos.unshift(x);
+        x = { id: G.nid(), codigo, estado: 'borrador', origen: p.origen || 'plataforma', obra_id: null, created_at: new Date().toISOString(), ampliacion_de: orig ? orig.id : null, oportunidad_id: orig ? orig.oportunidad_id || null : p.oportunidad_id ? Number(p.oportunidad_id) : null }; d.presupuestos.unshift(x);
+        if (orig && !p.cliente_id) p.cliente_id = orig.cliente_id;
+        const op = !orig && x.oportunidad_id ? (d.oportunidades || []).find((y) => y.id === x.oportunidad_id) : null;
+        if (op && ['nuevo', 'contactado', 'visita'].includes(op.etapa)) op.etapa = 'presupuesto';
       }
       ['titulo', 'ubicacion', 'cabecera', 'autor', 'fecha', 'condiciones', 'notas'].forEach((k) => { if (p[k] !== undefined) x[k] = p[k]; });
       ['ajuste_pct', 'gg_pct', 'bi_pct', 'iva_pct', 'validez_dias'].forEach((k) => { if (p[k] !== undefined) x[k] = num(p[k]); });
@@ -943,6 +1049,6 @@ function demoHook(p, d) {
   }
 }
 R.demoHooks.unshift(demoHook);
-R.P = { abrir: (id) => { if (ui.sucio && editable() && String(id) !== String(ui.id)) { ui.tab = 'lista'; ui.pendiente = () => { abrir(id); render(); }; toast('Antes, guarda o descarta los cambios de ' + ui.draft.codigo + '.'); return; } ui.tab = 'lista'; abrir(id); },
-  verDoc, letrasImporte, docHTML, normalizar, ui };
+R.P = { ampliar, nuevoDesde, abrir: (id) => { if (ui.sucio && editable() && String(id) !== String(ui.id)) { ui.tab = 'lista'; ui.pendiente = () => { abrir(id); render(); }; toast('Antes, guarda o descarta los cambios de ' + ui.draft.codigo + '.'); return; } ui.tab = 'lista'; abrir(id); },
+  verDoc, letrasImporte, docHTML, paraSub, normalizar, ui };
 })();

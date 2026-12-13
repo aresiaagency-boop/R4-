@@ -88,6 +88,9 @@ CREATE TABLE IF NOT EXISTS inmuebles (
 CREATE UNIQUE INDEX IF NOT EXISTS inmuebles_dir_uq ON inmuebles (lower(direccion), lower(municipio));
 ALTER TABLE oportunidades ADD COLUMN IF NOT EXISTS inmueble_id bigint REFERENCES inmuebles(id);
 ALTER TABLE oportunidades ADD COLUMN IF NOT EXISTS motivo_perdida text;
+-- v1.9 · recorrido de la solicitud: visita agendada y aviso de «no se acepta» (correo | whatsapp | ninguno)
+ALTER TABLE oportunidades ADD COLUMN IF NOT EXISTS visita_at timestamptz;
+ALTER TABLE oportunidades ADD COLUMN IF NOT EXISTS rechazo_aviso text;
 
 -- Alerta IEE (Propuesta · CRM): edificio de más de 50 años sin IEE, o IEE a punto de cumplir 10 años
 CREATE OR REPLACE FUNCTION r4_alerta_iee(anio int, iee date) RETURNS text LANGUAGE sql IMMUTABLE AS $fn$
@@ -347,7 +350,8 @@ CREATE OR REPLACE FUNCTION r4_summary() RETURNS jsonb LANGUAGE sql STABLE AS $fn
         SELECT o.id, o.cliente_id, o.titulo, o.etapa, o.servicio, o.urgencia, o.canal, o.importe, o.municipio,
                o.direccion_obra, o.motivo_perdida, o.inmueble_id, o.created_at, c.nombre AS cliente_nombre,
                coalesce(g.nombre, c.empresa) AS cliente_empresa, g.tipo AS organizacion_tipo,
-               c.email AS cliente_email, c.telefono AS cliente_tel
+               c.email AS cliente_email, c.telefono AS cliente_tel, o.visita_at, o.rechazo_aviso, o.updated_at,
+               (SELECT nullif(m.extraccion->>'resumen', '') FROM mensajes m WHERE m.oportunidad_id = o.id ORDER BY m.recibido_at LIMIT 1) AS resumen
           FROM oportunidades o LEFT JOIN clientes c ON c.id = o.cliente_id
           LEFT JOIN organizaciones g ON g.id = c.organizacion_id
          ORDER BY o.created_at DESC LIMIT 200) t),
@@ -395,6 +399,7 @@ CREATE TABLE IF NOT EXISTS usuarios (
 -- v1.5: roles encargado y cliente, solicitud y ficha de cliente (migración idempotente)
 ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS solicitud text;
 ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS cliente_id bigint;
+ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS telefono text;       -- v1.9: WhatsApp de la persona (ATLAS sabe de quién es la agenda)
 ALTER TABLE usuarios DROP CONSTRAINT IF EXISTS usuarios_rol_check;
 ALTER TABLE usuarios ADD CONSTRAINT usuarios_rol_check
   CHECK (rol IN ('direccion','tecnico','comercial','administracion','encargado','colaborador','cliente','pendiente'));
@@ -485,12 +490,17 @@ CREATE OR REPLACE FUNCTION r4_puede(rol text, accion text) RETURNS boolean LANGU
     WHEN 'facturar'         THEN rol = 'direccion'
     WHEN 'config'           THEN rol = 'direccion'
     WHEN 'accesos'          THEN rol = 'direccion'
+    WHEN 'ver_agenda'       THEN rol IN ('direccion','tecnico','comercial','administracion','encargado')
+    WHEN 'agenda'           THEN rol IN ('direccion','tecnico','comercial','administracion','encargado')
+    WHEN 'agenda_todos'     THEN rol IN ('direccion','administracion')
+    WHEN 'tareas'           THEN rol IN ('direccion','tecnico','administracion','encargado')
   END, false)
 $fn$;
 
 CREATE OR REPLACE FUNCTION r4_permisos(rol text) RETURNS jsonb LANGUAGE sql IMMUTABLE AS $fn$
   SELECT jsonb_object_agg(a, r4_puede(rol, a)) FROM unnest(ARRAY['crm','ver_obras','obras','partes','costes_obra','costes','personal',
-    'almacen','ver_presupuestos','presupuestos','precios','certificar','aprobar','facturar','config','accesos']) a
+    'almacen','ver_presupuestos','presupuestos','precios','certificar','aprobar','facturar','config','accesos',
+    'ver_agenda','agenda','agenda_todos','tareas']) a
 $fn$;
 
 -- Fecha en la que acaba un trabajo de n días laborables que empieza el día d (lunes a viernes)
@@ -508,6 +518,12 @@ BEGIN
   END LOOP;
   RETURN x;
 END
+$fn$;
+
+-- Días laborables (lunes a viernes) desde a (incluido) hasta b (sin incluir). Sirve para contar lo que una obra lleva parada.
+CREATE OR REPLACE FUNCTION r4_dias_lab(a date, b date) RETURNS int LANGUAGE sql IMMUTABLE AS $fn$
+  SELECT CASE WHEN a IS NULL OR b IS NULL OR b <= a THEN 0
+    ELSE (SELECT count(*)::int FROM generate_series(a::timestamp, (least(b, a + 3650) - 1)::timestamp, interval '1 day') d WHERE extract(isodow FROM d) <= 5) END
 $fn$;
 
 CREATE TABLE IF NOT EXISTS operarios (
@@ -548,6 +564,21 @@ CREATE TABLE IF NOT EXISTS obras (
   updated_at      timestamptz NOT NULL DEFAULT now()
 );
 CREATE UNIQUE INDEX IF NOT EXISTS obras_codigo_uq ON obras (lower(codigo));
+-- v1.9 (notas de voz del 13 dic): quién ejecuta (cuadrilla R4 · subcontrata · ambas), fin por contrato, paradas y avance estimado
+ALTER TABLE obras ADD COLUMN IF NOT EXISTS ejecucion text NOT NULL DEFAULT 'propia';
+ALTER TABLE obras DROP CONSTRAINT IF EXISTS obras_ejecucion_check;
+ALTER TABLE obras ADD CONSTRAINT obras_ejecucion_check CHECK (ejecucion IN ('propia','subcontrata','mixta'));
+ALTER TABLE obras ADD COLUMN IF NOT EXISTS subcontrata text;                    -- nombre de la subcontrata
+ALTER TABLE obras ADD COLUMN IF NOT EXISTS subcontrata_importe numeric(12,2);   -- lo pactado con ella
+ALTER TABLE obras ADD COLUMN IF NOT EXISTS subcontrata_material boolean NOT NULL DEFAULT false;   -- true: su precio incluye el material
+ALTER TABLE obras ADD COLUMN IF NOT EXISTS fecha_fin_manual date;               -- fin por contrato: manda sobre el calculado
+ALTER TABLE obras ADD COLUMN IF NOT EXISTS avance_manual numeric(5,1);
+ALTER TABLE obras DROP CONSTRAINT IF EXISTS obras_avance_manual_check;
+ALTER TABLE obras ADD CONSTRAINT obras_avance_manual_check CHECK (avance_manual IS NULL OR avance_manual BETWEEN 0 AND 100);
+ALTER TABLE obras ADD COLUMN IF NOT EXISTS parada_desde date;
+ALTER TABLE obras ADD COLUMN IF NOT EXISTS parada_motivo text;
+ALTER TABLE obras ADD COLUMN IF NOT EXISTS dias_parada int NOT NULL DEFAULT 0;  -- laborables acumulados de paradas ya reanudadas
+ALTER TABLE obras ADD COLUMN IF NOT EXISTS parada_estado_previo text;            -- en qué estaba al pararla: al reanudar vuelve ahí
 
 -- Presupuesto de la obra por líneas (0 = original, n = extensión n) y versiones (mod n). Manda la versión más alta.
 CREATE TABLE IF NOT EXISTS obra_presupuestos (
@@ -640,6 +671,46 @@ CREATE TABLE IF NOT EXISTS certificaciones (
   UNIQUE (obra_id, numero)
 );
 
+-- v1.9 · Agenda del equipo (cada persona la suya; Dirección y secretaría ven y rellenan las de todos)
+CREATE TABLE IF NOT EXISTS agenda (
+  id             bigserial PRIMARY KEY,
+  titulo         text NOT NULL,
+  tipo           text NOT NULL DEFAULT 'cita' CHECK (tipo IN ('visita','reunion','obra','llamada','cita','personal')),
+  inicio         timestamptz NOT NULL,
+  fin            timestamptz NOT NULL,
+  todo_el_dia    boolean NOT NULL DEFAULT false,
+  usuario_email  text NOT NULL,              -- de quién es la cita
+  lugar          text,
+  notas          text,
+  cliente_id     bigint REFERENCES clientes(id) ON DELETE SET NULL,
+  oportunidad_id bigint REFERENCES oportunidades(id) ON DELETE SET NULL,
+  obra_id        bigint REFERENCES obras(id) ON DELETE SET NULL,
+  estado         text NOT NULL DEFAULT 'activa' CHECK (estado IN ('activa','hecha','cancelada')),
+  origen         text NOT NULL DEFAULT 'plataforma' CHECK (origen IN ('plataforma','whatsapp')),
+  created_by     text,
+  created_at     timestamptz NOT NULL DEFAULT now(),
+  updated_at     timestamptz NOT NULL DEFAULT now(),
+  CHECK (fin >= inicio)
+);
+CREATE INDEX IF NOT EXISTS agenda_inicio_idx ON agenda (inicio);
+CREATE INDEX IF NOT EXISTS agenda_usuario_idx ON agenda (usuario_email, inicio);
+
+-- v1.9 · Tareas por obra (el listado que se llevaba en Excel: «llevar dos borriquetas», «avisar al pintor»…). obra NULL = oficina
+CREATE TABLE IF NOT EXISTS obra_tareas (
+  id           bigserial PRIMARY KEY,
+  obra_id      bigint REFERENCES obras(id) ON DELETE CASCADE,
+  texto        text NOT NULL,
+  estado       text NOT NULL DEFAULT 'pendiente' CHECK (estado IN ('pendiente','hecha')),
+  fecha_limite date,
+  asignado     text,
+  origen       text NOT NULL DEFAULT 'plataforma' CHECK (origen IN ('plataforma','whatsapp')),
+  created_by   text,
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  hecha_at     timestamptz,
+  hecha_por    text
+);
+CREATE INDEX IF NOT EXISTS obra_tareas_obra_idx ON obra_tareas (obra_id, estado);
+
 -- Catálogo de partidas estándar (precio NULL = pendiente de que R4 lo fije)
 CREATE TABLE IF NOT EXISTS partidas (
   id            bigserial PRIMARY KEY,
@@ -721,6 +792,8 @@ ALTER TABLE presupuestos ADD COLUMN IF NOT EXISTS bi_pct numeric(5,2) NOT NULL D
 ALTER TABLE presupuestos ADD COLUMN IF NOT EXISTS iva_pct numeric(5,2) NOT NULL DEFAULT 21 CHECK (iva_pct BETWEEN 0 AND 30);
 ALTER TABLE presupuestos ADD COLUMN IF NOT EXISTS validez_dias int NOT NULL DEFAULT 30 CHECK (validez_dias BETWEEN 1 AND 365);
 ALTER TABLE presupuestos ADD COLUMN IF NOT EXISTS condiciones text;
+-- v1.9 · ampliación (trabajo no previsto) de un presupuesto ya aceptado: R4-26085-A1, -A2… Al aceptarla suma una extensión a la obra
+ALTER TABLE presupuestos ADD COLUMN IF NOT EXISTS ampliacion_de bigint REFERENCES presupuestos(id) ON DELETE SET NULL;
 
 CREATE TABLE IF NOT EXISTS presupuesto_lineas (
   id              bigserial PRIMARY KEY,
@@ -773,7 +846,15 @@ Forma de pago: según certificaciones de obra conformadas por el cliente.', 'Con
   ('empresa_direccion', 'Carrer Bellavista-C 14, Urb. Bellavista Arenal · 07600 Arenal (Mallorca)', 'Dirección en el documento'),
   ('empresa_telefonos', '655 915 236 · 971 29 07 86', 'Teléfonos en el documento'),
   ('empresa_email',     'proyectos@r4estructuras.com', 'Correo en el documento'),
-  ('empresa_web',       'r4estructuras.com', 'Web en el documento')
+  ('empresa_web',       'r4estructuras.com', 'Web en el documento'),
+  ('solicitud_rechazo_texto', 'Buenos días, {nombre}:
+
+Gracias por contactar con R4 Rehabilitación de Estructuras. Hemos revisado su solicitud («{titulo}») y, sintiéndolo mucho, en este momento no podemos atender esa obra.
+
+Quedamos a su disposición para futuros trabajos.
+
+Un saludo,
+R4 Rehabilitación de Estructuras', 'Mensaje para el cliente cuando no se acepta una solicitud ({nombre} y {titulo} se sustituyen)')
 ON CONFLICT (clave) DO NOTHING;
 
 -- Instalaciones v1.6 con GG/BI a 0: pasan una sola vez a GG 9 % y BI 15 % (si Dirección no los había cambiado)
@@ -817,6 +898,7 @@ CREATE OR REPLACE FUNCTION r4_presupuesto_json(pid bigint, interno boolean DEFAU
   SELECT (to_jsonb(p) - CASE WHEN interno THEN ARRAY[]::text[] ELSE ARRAY['notas','created_by','origen','oportunidad_id'] END)
     || jsonb_build_object(
       'cliente_nombre', c.nombre, 'cliente_empresa', coalesce(g.nombre, c.empresa), 'cliente_email', c.email, 'cliente_telefono', c.telefono,
+      'ampliacion_de_codigo', (SELECT x.codigo FROM presupuestos x WHERE x.id = p.ampliacion_de),
       'totales', CASE WHEN interno THEN r4_presupuesto_totales(p.id) ELSE r4_presupuesto_totales(p.id) - 'material' - 'jornadas' END,
       'capitulos', (SELECT coalesce(jsonb_agg(jsonb_build_object('id', k.id, 'numero', k.numero, 'titulo', k.titulo, 'memoria', k.memoria,
                         'faltas', CASE WHEN interno THEN k.faltas END,
@@ -849,7 +931,8 @@ CREATE OR REPLACE FUNCTION r4_obras_json(ver_costes boolean, solo_cliente bigint
   cos AS (
     SELECT obra_id, sum(importe) AS total,
            sum(importe) FILTER (WHERE categoria = 'material') AS material,
-           sum(importe) FILTER (WHERE categoria = 'gasolina') AS gasolina
+           sum(importe) FILTER (WHERE categoria = 'gasolina') AS gasolina,
+           sum(importe) FILTER (WHERE categoria = 'subcontrata') AS subcontrata
       FROM costes WHERE tipo = 'directo' AND obra_id IS NOT NULL GROUP BY obra_id),
   cer AS (
     SELECT obra_id,
@@ -857,14 +940,21 @@ CREATE OR REPLACE FUNCTION r4_obras_json(ver_costes boolean, solo_cliente bigint
            jsonb_agg(jsonb_build_object('id', id, 'numero', numero, 'tipo', tipo, 'fecha', fecha, 'importe', importe,
                      'estado', estado, 'notas', notas, 'conforme_por', conforme_por, 'conforme_at', conforme_at) ORDER BY numero) AS lista
       FROM certificaciones GROUP BY obra_id),
+  tar AS (SELECT obra_id, count(*) AS pendientes FROM obra_tareas WHERE estado = 'pendiente' AND obra_id IS NOT NULL GROUP BY obra_id),
   base AS (
     SELECT o.*, c.nombre AS cliente_nombre, coalesce(g.nombre, c.empresa) AS cliente_empresa,
            coalesce(t.importe, 0) AS importe, coalesce(t.jornadas, 0) AS jornadas_presupuesto, coalesce(t.material, 0) AS material_presupuesto,
            coalesce(t.lineas, '[]'::jsonb) AS lineas,
            coalesce(pa.jornadas, 0) AS jornadas_registradas, pa.ultimo AS ultimo_parte, coalesce(pa.coste_mo, 0) AS coste_mo,
-           coalesce(co.total, 0) AS coste_otros, coalesce(co.material, 0) AS coste_material, coalesce(co.gasolina, 0) AS coste_gasolina,
+           coalesce(co.total, 0) - coalesce(co.subcontrata, 0) AS coste_otros, coalesce(co.material, 0) AS coste_material, coalesce(co.gasolina, 0) AS coste_gasolina,
+           coalesce(co.subcontrata, 0) AS sub_facturado,
+           -- lo que cuesta la subcontrata: lo pactado o, si ya ha facturado más, lo facturado
+           CASE WHEN o.ejecucion = 'propia' THEN coalesce(co.subcontrata, 0)
+                ELSE greatest(coalesce(o.subcontrata_importe, 0), coalesce(co.subcontrata, 0)) END AS coste_sub,
            coalesce(ce.certificado, 0) AS certificado, coalesce(ce.lista, '[]'::jsonb) AS certificaciones,
-           greatest(1, o.oficiales + o.peones) AS cuadrilla
+           greatest(1, o.oficiales + o.peones) AS cuadrilla, coalesce(ta.pendientes, 0) AS tareas_pendientes,
+           -- laborables que suma el plazo por las paradas (las ya reanudadas + la que esté en marcha)
+           o.dias_parada + CASE WHEN o.estado = 'parada' THEN r4_dias_lab(o.parada_desde, current_date) ELSE 0 END AS dias_extra
       FROM obras o
       LEFT JOIN clientes c ON c.id = o.cliente_id
       LEFT JOIN organizaciones g ON g.id = c.organizacion_id
@@ -872,7 +962,15 @@ CREATE OR REPLACE FUNCTION r4_obras_json(ver_costes boolean, solo_cliente bigint
       LEFT JOIN par pa ON pa.obra_id = o.id
       LEFT JOIN cos co ON co.obra_id = o.id
       LEFT JOIN cer ce ON ce.obra_id = o.id
-     WHERE solo_cliente IS NULL OR o.cliente_id = solo_cliente)
+      LEFT JOIN tar ta ON ta.obra_id = o.id
+     WHERE solo_cliente IS NULL OR o.cliente_id = solo_cliente),
+  calc AS (
+    SELECT b.*, r4_laborables(b.fecha_inicio, ceil(b.jornadas_presupuesto / b.cuadrilla) + b.dias_extra) AS fin_calculado,
+           CASE WHEN b.avance_manual IS NOT NULL THEN b.avance_manual
+                WHEN b.ejecucion = 'subcontrata' THEN CASE WHEN coalesce(b.subcontrata_importe, 0) > 0
+                     THEN least(100, round(b.sub_facturado * 100 / b.subcontrata_importe, 1)) ELSE 0 END
+                WHEN b.jornadas_presupuesto > 0 THEN round(b.jornadas_registradas * 100 / b.jornadas_presupuesto, 1) ELSE 0 END AS avance
+      FROM base b)
   SELECT coalesce(jsonb_agg(
     jsonb_build_object(
       'id', b.id, 'codigo', b.codigo, 'titulo', b.titulo, 'cliente_id', b.cliente_id, 'cliente_nombre', b.cliente_nombre,
@@ -881,19 +979,26 @@ CREATE OR REPLACE FUNCTION r4_obras_json(ver_costes boolean, solo_cliente bigint
       'presupuesto_url', b.presupuesto_url, 'presupuesto_id', b.presupuesto_id, 'notas', b.notas,
       'importe', b.importe, 'jornadas_presupuesto', b.jornadas_presupuesto, 'material_presupuesto', b.material_presupuesto,
       'lineas', b.lineas, 'jornadas_registradas', b.jornadas_registradas, 'ultimo_parte', b.ultimo_parte,
-      'avance', CASE WHEN b.jornadas_presupuesto > 0 THEN round(b.jornadas_registradas * 100 / b.jornadas_presupuesto, 1) ELSE 0 END,
-      'dias_previstos', ceil(b.jornadas_presupuesto / b.cuadrilla),
-      'fecha_fin', r4_laborables(b.fecha_inicio, b.jornadas_presupuesto / b.cuadrilla),
-      'control_pendiente', b.estado = 'en_curso' AND (b.ultimo_parte IS NULL OR b.ultimo_parte <
+      'avance', b.avance,
+      'dias_previstos', ceil(b.jornadas_presupuesto / b.cuadrilla) + b.dias_extra,
+      'fecha_fin', coalesce(b.fecha_fin_manual, b.fin_calculado),
+      -- una obra subcontratada entera no lleva partes de R4: no hay control de partes pendiente
+      'control_pendiente', b.estado = 'en_curso' AND b.ejecucion <> 'subcontrata' AND (b.ultimo_parte IS NULL OR b.ultimo_parte <
                            current_date - CASE b.periodo_control WHEN 'diario' THEN 1 WHEN 'quincenal' THEN 14 ELSE 7 END),
       'certificado', b.certificado, 'certificaciones', b.certificaciones, 'created_at', b.created_at)
+    || jsonb_build_object(
+      'ejecucion', b.ejecucion, 'subcontrata', b.subcontrata, 'subcontrata_material', b.subcontrata_material,
+      'fecha_fin_manual', b.fecha_fin_manual, 'fecha_fin_calculada', b.fin_calculado, 'avance_manual', b.avance_manual,
+      'parada_desde', b.parada_desde, 'parada_motivo', b.parada_motivo, 'dias_parada', b.dias_extra,
+      'tareas_pendientes', b.tareas_pendientes)
     || CASE WHEN ver_costes THEN jsonb_build_object(
       'coste_mo', round(b.coste_mo, 2), 'coste_material', b.coste_material, 'coste_gasolina', b.coste_gasolina,
-      'coste_directo', round(b.coste_mo + b.coste_otros, 2),
-      'margen_directo', CASE WHEN b.importe > 0 THEN round((b.importe - b.coste_mo - b.coste_otros) * 100 / b.importe, 1) END)
+      'subcontrata_importe', b.subcontrata_importe, 'subcontrata_facturado', b.sub_facturado, 'coste_subcontrata', b.coste_sub,
+      'coste_directo', round(b.coste_mo + b.coste_sub + b.coste_otros, 2),
+      'margen_directo', CASE WHEN b.importe > 0 THEN round((b.importe - b.coste_mo - b.coste_sub - b.coste_otros) * 100 / b.importe, 1) END)
       ELSE '{}'::jsonb END
     ORDER BY (b.estado IN ('terminada','facturada')), b.fecha_inicio NULLS LAST, b.id), '[]'::jsonb)
-  FROM base b
+  FROM calc b
 $fn$;
 
 -- Indicadores de costes (últimos 12 meses): indirecto mensual, % sobre ventas, CI/CD, objetivo
@@ -964,11 +1069,31 @@ CREATE OR REPLACE FUNCTION r4_gestion_summary(rol text) RETURNS jsonb LANGUAGE s
     'presupuestos', CASE WHEN r4_puede(rol, 'ver_presupuestos') THEN (
       SELECT coalesce(jsonb_agg(to_jsonb(t) ORDER BY t.updated_at DESC), '[]'::jsonb) FROM (
         SELECT p.id, p.codigo, p.titulo, p.cliente_id, c.nombre AS cliente_nombre, p.oportunidad_id, p.ubicacion, p.ajuste_pct,
-               p.estado, p.obra_id, p.origen, p.autor, p.fecha, p.created_by, p.created_at, p.updated_at,
+               p.estado, p.obra_id, p.origen, p.autor, p.fecha, p.created_by, p.created_at, p.updated_at, p.ampliacion_de,
                r4_presupuesto_totales(p.id) AS totales,
                (SELECT count(*) FROM presupuesto_capitulos k WHERE k.presupuesto_id = p.id) AS capitulos
           FROM presupuestos p LEFT JOIN clientes c ON c.id = p.cliente_id ORDER BY p.updated_at DESC LIMIT 200) t) ELSE '[]'::jsonb END,
-    'serie_siguiente', CASE WHEN r4_puede(rol, 'presupuestos') THEN to_jsonb(r4_siguiente_serie()) END)
+    'serie_siguiente', CASE WHEN r4_puede(rol, 'presupuestos') THEN to_jsonb(r4_siguiente_serie()) END,
+    -- v1.9 · agenda del equipo (30 días atrás, 120 adelante), personas con agenda y tareas de obra
+    'agenda', CASE WHEN r4_puede(rol, 'ver_agenda') THEN (
+      SELECT coalesce(jsonb_agg(to_jsonb(t) ORDER BY t.inicio, t.id), '[]'::jsonb) FROM (
+        SELECT a.id, a.titulo, a.tipo, a.inicio, a.fin, a.todo_el_dia, a.usuario_email, a.lugar, a.notas, a.cliente_id, a.oportunidad_id,
+               a.obra_id, a.estado, a.origen, a.created_by,
+               to_char(a.inicio AT TIME ZONE 'Europe/Madrid', 'YYYY-MM-DD') AS fecha, to_char(a.inicio AT TIME ZONE 'Europe/Madrid', 'HH24:MI') AS hora,
+               to_char(a.fin AT TIME ZONE 'Europe/Madrid', 'HH24:MI') AS hora_fin,
+               greatest(0, round(extract(epoch FROM a.fin - a.inicio) / 60))::int AS duracion_min,
+               c.nombre AS cliente_nombre
+          FROM agenda a LEFT JOIN clientes c ON c.id = a.cliente_id
+         WHERE a.estado <> 'cancelada' AND a.inicio > now() - interval '30 days' AND a.inicio < now() + interval '120 days'
+         ORDER BY a.inicio LIMIT 800) t) ELSE '[]'::jsonb END,
+    'agenda_personas', CASE WHEN r4_puede(rol, 'ver_agenda') THEN (
+      SELECT coalesce(jsonb_agg(jsonb_build_object('email', u.email, 'nombre', coalesce(nullif(u.nombre, ''), u.email), 'rol', u.rol)
+             ORDER BY (u.rol = 'direccion') DESC, u.nombre), '[]'::jsonb)
+        FROM usuarios u WHERE u.estado = 'activo' AND u.rol IN ('direccion','tecnico','comercial','administracion','encargado')) ELSE '[]'::jsonb END,
+    'tareas', CASE WHEN r4_puede(rol, 'ver_obras') AND rol <> 'colaborador' THEN (
+      SELECT coalesce(jsonb_agg(to_jsonb(t) ORDER BY (t.estado = 'hecha'), t.fecha_limite NULLS LAST, t.id), '[]'::jsonb) FROM (
+        SELECT id, obra_id, texto, estado, fecha_limite, asignado, origen, created_by, created_at, hecha_at, hecha_por
+          FROM obra_tareas WHERE estado = 'pendiente' OR hecha_at > now() - interval '30 days' ORDER BY id DESC LIMIT 600) t) ELSE '[]'::jsonb END)
 $fn$;
 
 -- Portal del cliente: solo SU obra, sus certificaciones y sus presupuestos (sin costes ni márgenes)
@@ -977,7 +1102,9 @@ CREATE OR REPLACE FUNCTION r4_portal(cid bigint) RETURNS jsonb LANGUAGE sql STAB
     'cliente', (SELECT jsonb_build_object('id', c.id, 'nombre', c.nombre, 'empresa', coalesce(g.nombre, c.empresa))
                   FROM clientes c LEFT JOIN organizaciones g ON g.id = c.organizacion_id WHERE c.id = cid),
     'obras', (SELECT coalesce(jsonb_agg(jsonb_set(o - 'notas' - 'presupuesto_url' - 'lineas' - 'jornadas_registradas' - 'jornadas_presupuesto'
-                                          - 'material_presupuesto' - 'control_pendiente' - 'ultimo_parte' - 'oficiales' - 'peones' - 'presupuesto_id',
+                                          - 'material_presupuesto' - 'control_pendiente' - 'ultimo_parte' - 'oficiales' - 'peones' - 'presupuesto_id'
+                                          - 'ejecucion' - 'subcontrata' - 'subcontrata_material' - 'parada_motivo' - 'dias_parada' - 'avance_manual'
+                                          - 'fecha_fin_manual' - 'fecha_fin_calculada' - 'tareas_pendientes',
                      '{certificaciones}', (SELECT coalesce(jsonb_agg(c - 'conforme_por'), '[]'::jsonb)
                                              FROM jsonb_array_elements(o->'certificaciones') c WHERE c->>'estado' <> 'borrador'))), '[]'::jsonb)
                 FROM jsonb_array_elements(r4_obras_json(false, cid)) o),
@@ -999,6 +1126,14 @@ DECLARE
   x      jsonb;
   o      obras%ROWTYPE;
   pr     presupuestos%ROWTYPE;
+  pr2    presupuestos%ROWTYPE;
+  ag     agenda%ROWTYPE;
+  opo    oportunidades%ROWTYPE;
+  v_due  text;
+  v_ini  timestamptz;
+  v_fin  timestamptz;
+  v_todo boolean;
+  v_nuevo text;
   ce     certificaciones%ROWTYPE;
   ar     articulos%ROWTYPE;
   tot    jsonb;
@@ -1040,14 +1175,20 @@ BEGIN
     END IF;
     IF v_id IS NULL THEN
       INSERT INTO obras (codigo, titulo, cliente_id, oportunidad_id, ubicacion, estado, fecha_inicio, oficiales, peones,
-                         periodo_control, presupuesto_url, notas, created_by)
+                         periodo_control, presupuesto_url, notas, created_by,
+                         ejecucion, subcontrata, subcontrata_importe, subcontrata_material, fecha_fin_manual, parada_desde)
       VALUES (left(trim(p->>'codigo'), 40), left(trim(p->>'titulo'), 200), nullif(p->>'cliente_id', '')::bigint,
               nullif(p->>'oportunidad_id', '')::bigint, nullif(left(p->>'ubicacion', 200), ''),
               coalesce(nullif(p->>'estado', ''), 'planificada'), nullif(p->>'fecha_inicio', '')::date,
               coalesce(nullif(p->>'oficiales', '')::int, 2), coalesce(nullif(p->>'peones', '')::int, 1),
               coalesce(nullif(p->>'periodo_control', ''), 'semanal'), nullif(left(p->>'presupuesto_url', 500), ''),
-              nullif(left(p->>'notas', 2000), ''), v_quien)
-      RETURNING id INTO v_id;
+              nullif(left(p->>'notas', 2000), ''), v_quien,
+              coalesce(nullif(p->>'ejecucion', ''), 'propia'), nullif(left(trim(p->>'subcontrata'), 120), ''),
+              CASE WHEN r4_puede(v_rol, 'costes') THEN nullif(p->>'subcontrata_importe', '')::numeric END,
+              coalesce((p->>'subcontrata_material')::boolean, false), nullif(p->>'fecha_fin_manual', '')::date,
+              CASE WHEN p->>'estado' = 'parada' THEN current_date END)
+      RETURNING * INTO o;
+      v_id := o.id;
       INSERT INTO obra_presupuestos (obra_id, linea, version, importe, jornadas, material, motivo, created_by)
       VALUES (v_id, 0, 0, coalesce(nullif(p->>'importe', '')::numeric, 0), coalesce(nullif(p->>'jornadas', '')::numeric, 0),
               coalesce(nullif(p->>'material', '')::numeric, 0), 'Presupuesto original', v_quien);
@@ -1065,11 +1206,197 @@ BEGIN
         periodo_control = coalesce(nullif(p->>'periodo_control', ''), periodo_control),
         presupuesto_url = CASE WHEN p ? 'presupuesto_url' THEN nullif(left(p->>'presupuesto_url', 500), '') ELSE presupuesto_url END,
         notas = CASE WHEN p ? 'notas' THEN nullif(left(p->>'notas', 2000), '') ELSE notas END,
+        ejecucion = coalesce(nullif(p->>'ejecucion', ''), ejecucion),
+        -- si pasa a hacerla la cuadrilla de R4, no queda ni el nombre ni lo pactado con la subcontrata (sus facturas ya cargadas siguen contando)
+        subcontrata = CASE WHEN coalesce(nullif(p->>'ejecucion', ''), ejecucion) = 'propia' THEN NULL
+                           WHEN p ? 'subcontrata' THEN nullif(left(trim(p->>'subcontrata'), 120), '') ELSE subcontrata END,
+        subcontrata_importe = CASE WHEN coalesce(nullif(p->>'ejecucion', ''), ejecucion) = 'propia' THEN NULL
+                                   WHEN p ? 'subcontrata_importe' AND r4_puede(v_rol, 'costes') THEN nullif(p->>'subcontrata_importe', '')::numeric ELSE subcontrata_importe END,
+        subcontrata_material = CASE WHEN coalesce(nullif(p->>'ejecucion', ''), ejecucion) = 'propia' THEN false
+                                    WHEN p ? 'subcontrata_material' THEN coalesce((p->>'subcontrata_material')::boolean, false) ELSE subcontrata_material END,
+        fecha_fin_manual = CASE WHEN p ? 'fecha_fin_manual' THEN nullif(p->>'fecha_fin_manual', '')::date ELSE fecha_fin_manual END,
+        avance_manual = CASE WHEN p ? 'avance_manual' THEN nullif(p->>'avance_manual', '')::numeric ELSE avance_manual END,
+        -- paradas: al parar se anota desde cuándo; al salir de «parada» sus días laborables se suman al plazo
+        parada_desde = CASE WHEN coalesce(nullif(p->>'estado', ''), estado) <> 'parada' THEN NULL
+                            WHEN estado <> 'parada' THEN current_date ELSE parada_desde END,
+        parada_motivo = CASE WHEN coalesce(nullif(p->>'estado', ''), estado) <> 'parada' THEN NULL
+                             WHEN p ? 'parada_motivo' THEN nullif(left(trim(p->>'parada_motivo'), 300), '') ELSE parada_motivo END,
+        dias_parada = dias_parada + CASE WHEN estado = 'parada' AND coalesce(nullif(p->>'estado', ''), estado) <> 'parada'
+                                         THEN r4_dias_lab(parada_desde, current_date) ELSE 0 END,
+        parada_estado_previo = CASE WHEN coalesce(nullif(p->>'estado', ''), estado) <> 'parada' THEN NULL
+                                    WHEN estado <> 'parada' THEN estado ELSE parada_estado_previo END,
         updated_at = now()
-      WHERE id = v_id;
+      WHERE id = v_id RETURNING * INTO o;
       IF NOT FOUND THEN RETURN jsonb_build_object('ok', false, 'error', 'obra no encontrada'); END IF;
     END IF;
+    IF o.fecha_fin_manual IS NOT NULL AND o.fecha_inicio IS NOT NULL AND o.fecha_fin_manual < o.fecha_inicio THEN
+      RAISE EXCEPTION 'la fecha de fin (%) no puede ser anterior al inicio (%)', to_char(o.fecha_fin_manual, 'DD/MM/YYYY'), to_char(o.fecha_inicio, 'DD/MM/YYYY') USING ERRCODE = 'data_exception';
+    END IF;
     RETURN jsonb_build_object('ok', true, 'id', v_id);
+
+  ELSIF v_op = 'obra_parar' THEN     -- la obra se para (planning en naranja) hasta que se reanude
+    IF NOT r4_puede(v_rol, 'obras') THEN RETURN sin_permiso; END IF;
+    IF nullif(p->>'fecha', '')::date > current_date THEN RETURN jsonb_build_object('ok', false, 'error', 'la parada no puede empezar en el futuro'); END IF;
+    SELECT * INTO o FROM obras WHERE id = v_id AND estado IN ('en_curso', 'planificada');
+    IF NOT FOUND THEN RETURN jsonb_build_object('ok', false, 'error', 'solo se para una obra en curso o pendiente de inicio'); END IF;
+    -- no antes de que la obra existiera: una fecha antigua por error sumaría años de parada al plazo
+    IF nullif(p->>'fecha', '')::date < least(coalesce(o.fecha_inicio, current_date), (o.created_at AT TIME ZONE 'Europe/Madrid')::date) THEN
+      RETURN jsonb_build_object('ok', false, 'error', 'la parada no puede ser anterior al inicio de la obra');
+    END IF;
+    UPDATE obras SET parada_estado_previo = estado, estado = 'parada', parada_desde = coalesce(nullif(p->>'fecha', '')::date, current_date),
+           parada_motivo = nullif(left(trim(p->>'motivo'), 300), ''), updated_at = now()
+     WHERE id = v_id RETURNING * INTO o;
+    INSERT INTO eventos (agente, nivel, texto, ref) VALUES ('OBRAS', 'warn', 'Obra ' || o.codigo || ' PARADA desde el ' || to_char(o.parada_desde, 'DD/MM/YYYY')
+      || coalesce(': ' || o.parada_motivo, '') || ' (por ' || v_quien || ').', 'obra:' || v_id);
+    RETURN jsonb_build_object('ok', true, 'id', v_id, 'estado', 'parada');
+
+  ELSIF v_op = 'obra_reanudar' THEN  -- vuelve a andar: los laborables que ha estado parada se suman al plazo calculado
+    IF NOT r4_puede(v_rol, 'obras') THEN RETURN sin_permiso; END IF;
+    SELECT * INTO o FROM obras WHERE id = v_id AND estado = 'parada';
+    IF NOT FOUND THEN RETURN jsonb_build_object('ok', false, 'error', 'la obra no está parada'); END IF;
+    n := r4_dias_lab(o.parada_desde, current_date);
+    -- vuelve a como estaba al pararla (una obra en curso cargada sin partes sigue en curso); sin ese dato, se deduce
+    UPDATE obras SET estado = CASE WHEN parada_estado_previo IN ('en_curso', 'planificada') THEN parada_estado_previo
+                                   WHEN EXISTS (SELECT 1 FROM partes WHERE obra_id = v_id)
+                                     OR (fecha_inicio IS NOT NULL AND fecha_inicio <= current_date) THEN 'en_curso' ELSE 'planificada' END,
+           parada_estado_previo = NULL, dias_parada = dias_parada + n, parada_desde = NULL, parada_motivo = NULL, updated_at = now()
+     WHERE id = v_id RETURNING * INTO o;
+    INSERT INTO eventos (agente, texto, ref) VALUES ('OBRAS', 'Obra ' || o.codigo || ' reanudada: ' || n || ' día' || CASE WHEN n = 1 THEN '' ELSE 's' END
+      || ' laborable' || CASE WHEN n = 1 THEN '' ELSE 's' END || ' de parada sumados al plazo (por ' || v_quien || ').', 'obra:' || v_id);
+    RETURN jsonb_build_object('ok', true, 'id', v_id, 'estado', o.estado, 'dias', n);
+
+  -- ---------- agenda del equipo ----------
+  ELSIF v_op = 'agenda_set' THEN
+    IF NOT r4_puede(v_rol, 'agenda') THEN RETURN sin_permiso; END IF;
+    IF v_id IS NOT NULL THEN
+      SELECT * INTO ag FROM agenda WHERE id = v_id AND estado <> 'cancelada';
+      IF NOT FOUND THEN RETURN jsonb_build_object('ok', false, 'error', 'cita no encontrada'); END IF;
+      IF NOT r4_puede(v_rol, 'agenda_todos') AND ag.usuario_email <> lower(v_actor) THEN
+        RETURN jsonb_build_object('ok', false, 'forbidden', true, 'error', 'solo puedes cambiar tus citas');
+      END IF;
+    END IF;
+    IF nullif(p->>'oportunidad_id', '') IS NOT NULL AND (p->>'oportunidad_id')::bigint IS DISTINCT FROM ag.oportunidad_id AND NOT r4_puede(v_rol, 'crm') THEN
+      RETURN jsonb_build_object('ok', false, 'forbidden', true, 'error', 'solo quien lleva las solicitudes agenda su visita');
+    END IF;
+    v_due := lower(coalesce(nullif(trim(p->>'usuario_email'), ''), ag.usuario_email, nullif(v_actor, ''), 'direccion'));
+    IF v_due <> lower(coalesce(nullif(v_actor, ''), 'direccion')) AND NOT r4_puede(v_rol, 'agenda_todos') THEN
+      RETURN jsonb_build_object('ok', false, 'forbidden', true, 'error', 'solo Dirección y secretaría apuntan citas en la agenda de otra persona');
+    END IF;
+    IF v_due <> 'direccion' AND NOT EXISTS (SELECT 1 FROM usuarios WHERE email = v_due AND estado = 'activo' AND rol <> 'cliente') THEN
+      RETURN jsonb_build_object('ok', false, 'error', 'esa persona no tiene acceso activo a la plataforma');
+    END IF;
+    IF v_id IS NULL OR p ? 'fecha' THEN
+      IF nullif(p->>'fecha', '') IS NULL THEN RETURN jsonb_build_object('ok', false, 'error', 'indica el día de la cita'); END IF;
+      v_todo := coalesce((p->>'todo_el_dia')::boolean, nullif(p->>'hora', '') IS NULL);
+      v_ini := ((p->>'fecha') || ' ' || CASE WHEN v_todo THEN '00:00' ELSE p->>'hora' END)::timestamp AT TIME ZONE 'Europe/Madrid';
+      v_fin := CASE WHEN v_todo THEN v_ini + interval '1 day' - interval '1 minute'
+                    ELSE v_ini + make_interval(mins => coalesce(nullif(p->>'duracion_min', '')::int, 60)) END;
+    ELSE
+      v_todo := ag.todo_el_dia; v_ini := ag.inicio; v_fin := ag.fin;
+    END IF;
+    IF v_id IS NULL THEN
+      INSERT INTO agenda (titulo, tipo, inicio, fin, todo_el_dia, usuario_email, lugar, notas, cliente_id, oportunidad_id, obra_id, origen, created_by)
+      VALUES (left(trim(p->>'titulo'), 200), coalesce(nullif(p->>'tipo', ''), 'cita'), v_ini, v_fin, v_todo, v_due,
+              nullif(left(trim(p->>'lugar'), 200), ''), nullif(left(p->>'notas', 1000), ''), nullif(p->>'cliente_id', '')::bigint,
+              nullif(p->>'oportunidad_id', '')::bigint, nullif(p->>'obra_id', '')::bigint, coalesce(nullif(p->>'origen', ''), 'plataforma'), v_quien)
+      RETURNING * INTO ag;
+    ELSE
+      UPDATE agenda SET titulo = coalesce(nullif(left(trim(p->>'titulo'), 200), ''), titulo), tipo = coalesce(nullif(p->>'tipo', ''), tipo),
+             inicio = v_ini, fin = v_fin, todo_el_dia = v_todo, usuario_email = v_due,
+             lugar = CASE WHEN p ? 'lugar' THEN nullif(left(trim(p->>'lugar'), 200), '') ELSE lugar END,
+             notas = CASE WHEN p ? 'notas' THEN nullif(left(p->>'notas', 1000), '') ELSE notas END,
+             cliente_id = CASE WHEN p ? 'cliente_id' THEN nullif(p->>'cliente_id', '')::bigint ELSE cliente_id END,
+             oportunidad_id = CASE WHEN p ? 'oportunidad_id' THEN nullif(p->>'oportunidad_id', '')::bigint ELSE oportunidad_id END,
+             obra_id = CASE WHEN p ? 'obra_id' THEN nullif(p->>'obra_id', '')::bigint ELSE obra_id END,
+             updated_at = now()
+       WHERE id = v_id RETURNING * INTO ag;
+    END IF;
+    -- visita de una solicitud: la solicitud pasa a «visita agendada» con su fecha
+    IF ag.tipo = 'visita' AND ag.oportunidad_id IS NOT NULL THEN
+      UPDATE oportunidades SET visita_at = ag.inicio, etapa = CASE WHEN etapa IN ('nuevo', 'contactado') THEN 'visita' ELSE etapa END, updated_at = now()
+       WHERE id = ag.oportunidad_id AND etapa NOT IN ('perdido', 'aceptado');   -- una solicitud cerrada no se mueve por una cita
+    END IF;
+    INSERT INTO eventos (agente, texto, ref) VALUES ('AGENDA', CASE WHEN v_id IS NULL THEN 'Cita nueva' ELSE 'Cita cambiada' END || ': «' || left(ag.titulo, 80) || '» el '
+      || to_char(ag.inicio AT TIME ZONE 'Europe/Madrid', CASE WHEN ag.todo_el_dia THEN 'DD/MM/YYYY' ELSE 'DD/MM/YYYY HH24:MI' END)
+      || ' · agenda de ' || coalesce((SELECT nullif(nombre, '') FROM usuarios WHERE email = ag.usuario_email), ag.usuario_email) || '.', 'agenda:' || ag.id);
+    RETURN jsonb_build_object('ok', true, 'id', ag.id);
+
+  ELSIF v_op = 'agenda_estado' THEN   -- hecha | activa | cancelada
+    IF NOT r4_puede(v_rol, 'agenda') THEN RETURN sin_permiso; END IF;
+    SELECT * INTO ag FROM agenda WHERE id = v_id;
+    IF NOT FOUND THEN RETURN jsonb_build_object('ok', false, 'error', 'cita no encontrada'); END IF;
+    IF NOT r4_puede(v_rol, 'agenda_todos') AND ag.usuario_email <> lower(v_actor) THEN
+      RETURN jsonb_build_object('ok', false, 'forbidden', true, 'error', 'solo puedes cambiar tus citas');
+    END IF;
+    UPDATE agenda SET estado = p->>'estado', updated_at = now() WHERE id = v_id;
+    IF p->>'estado' = 'cancelada' AND ag.tipo = 'visita' AND ag.oportunidad_id IS NOT NULL THEN   -- la solicitud vuelve a «pendiente de agendar»
+      UPDATE oportunidades SET visita_at = NULL, etapa = CASE WHEN etapa = 'visita' THEN 'contactado' ELSE etapa END, updated_at = now()
+       WHERE id = ag.oportunidad_id AND NOT EXISTS (SELECT 1 FROM agenda x WHERE x.oportunidad_id = ag.oportunidad_id AND x.tipo = 'visita' AND x.estado <> 'cancelada');
+    ELSIF p->>'estado' IN ('activa', 'hecha') AND ag.estado = 'cancelada' AND ag.tipo = 'visita' AND ag.oportunidad_id IS NOT NULL THEN   -- se recupera una visita anulada
+      UPDATE oportunidades SET visita_at = ag.inicio, etapa = CASE WHEN etapa IN ('nuevo', 'contactado') THEN 'visita' ELSE etapa END, updated_at = now()
+       WHERE id = ag.oportunidad_id AND etapa NOT IN ('perdido', 'aceptado');
+    END IF;
+    RETURN jsonb_build_object('ok', true, 'id', v_id, 'estado', p->>'estado');
+
+  -- ---------- tareas por obra ----------
+  ELSIF v_op = 'tarea_set' THEN
+    IF NOT r4_puede(v_rol, 'tareas') THEN RETURN sin_permiso; END IF;
+    IF v_obra IS NOT NULL AND NOT EXISTS (SELECT 1 FROM obras WHERE id = v_obra) THEN RETURN jsonb_build_object('ok', false, 'error', 'obra no encontrada'); END IF;
+    IF v_id IS NULL THEN
+      INSERT INTO obra_tareas (obra_id, texto, fecha_limite, asignado, origen, created_by)
+      VALUES (v_obra, left(trim(p->>'texto'), 300), nullif(p->>'fecha_limite', '')::date, nullif(left(trim(p->>'asignado'), 80), ''),
+              coalesce(nullif(p->>'origen', ''), 'plataforma'), v_quien)
+      RETURNING id INTO v_id;
+    ELSE
+      UPDATE obra_tareas SET texto = coalesce(nullif(left(trim(p->>'texto'), 300), ''), texto),
+             fecha_limite = CASE WHEN p ? 'fecha_limite' THEN nullif(p->>'fecha_limite', '')::date ELSE fecha_limite END,
+             asignado = CASE WHEN p ? 'asignado' THEN nullif(left(trim(p->>'asignado'), 80), '') ELSE asignado END
+       WHERE id = v_id;
+      IF NOT FOUND THEN RETURN jsonb_build_object('ok', false, 'error', 'tarea no encontrada'); END IF;
+    END IF;
+    RETURN jsonb_build_object('ok', true, 'id', v_id);
+
+  ELSIF v_op = 'tarea_estado' THEN
+    IF NOT r4_puede(v_rol, 'tareas') THEN RETURN sin_permiso; END IF;
+    UPDATE obra_tareas SET estado = p->>'estado', hecha_at = CASE WHEN p->>'estado' = 'hecha' THEN now() END,
+           hecha_por = CASE WHEN p->>'estado' = 'hecha' THEN v_quien END WHERE id = v_id;
+    IF NOT FOUND THEN RETURN jsonb_build_object('ok', false, 'error', 'tarea no encontrada'); END IF;
+    RETURN jsonb_build_object('ok', true, 'id', v_id, 'estado', p->>'estado');
+
+  ELSIF v_op = 'tarea_del' THEN
+    IF NOT r4_puede(v_rol, 'tareas') THEN RETURN sin_permiso; END IF;
+    DELETE FROM obra_tareas WHERE id = v_id;
+    IF NOT FOUND THEN RETURN jsonb_build_object('ok', false, 'error', 'tarea no encontrada'); END IF;
+    RETURN jsonb_build_object('ok', true, 'id', v_id);
+
+  -- ---------- recorrido de la solicitud (Mission Control): se acepta / no se acepta / se reabre ----------
+  ELSIF v_op = 'solicitud_estado' THEN
+    IF NOT r4_puede(v_rol, 'crm') THEN RETURN sin_permiso; END IF;
+    SELECT * INTO opo FROM oportunidades WHERE id = v_id;
+    IF NOT FOUND THEN RETURN jsonb_build_object('ok', false, 'error', 'solicitud no encontrada'); END IF;
+    IF p->>'accion' = 'aceptar' THEN
+      IF opo.etapa <> 'nuevo' THEN RETURN jsonb_build_object('ok', false, 'error', 'esa solicitud ya estaba decidida'); END IF;
+      UPDATE oportunidades SET etapa = 'contactado', updated_at = now() WHERE id = v_id;
+      INSERT INTO eventos (agente, texto, ref) VALUES ('DIRECCION', 'Solicitud «' || left(opo.titulo, 100) || '» aceptada: pendiente de agendar visita (por ' || v_quien || ').', 'oportunidad:' || v_id);
+    ELSIF p->>'accion' = 'rechazar' THEN
+      IF opo.etapa = 'aceptado' THEN RETURN jsonb_build_object('ok', false, 'error', 'esa solicitud ya tiene presupuesto aceptado'); END IF;
+      UPDATE oportunidades SET etapa = 'perdido', motivo_perdida = coalesce(nullif(left(trim(p->>'motivo'), 300), ''), 'No se acepta la solicitud'),
+             rechazo_aviso = nullif(p->>'aviso', ''), updated_at = now() WHERE id = v_id;
+      INSERT INTO eventos (agente, texto, ref) VALUES ('DIRECCION', 'Solicitud «' || left(opo.titulo, 100) || '» NO aceptada'
+        || coalesce(' · ' || nullif(left(trim(p->>'motivo'), 120), ''), '')
+        || CASE p->>'aviso' WHEN 'correo' THEN ' · aviso al cliente por correo' WHEN 'whatsapp' THEN ' · aviso al cliente por WhatsApp' ELSE '' END
+        || ' (por ' || v_quien || ').', 'oportunidad:' || v_id);
+    ELSIF p->>'accion' = 'reabrir' THEN
+      IF opo.etapa <> 'perdido' THEN RETURN jsonb_build_object('ok', false, 'error', 'solo se reabre una solicitud no aceptada'); END IF;
+      UPDATE oportunidades SET motivo_perdida = NULL, rechazo_aviso = NULL, updated_at = now(),
+             etapa = CASE WHEN EXISTS (SELECT 1 FROM presupuestos x WHERE x.oportunidad_id = v_id AND x.ampliacion_de IS NULL AND x.estado IN ('borrador', 'enviado')) THEN 'presupuesto'
+                          WHEN visita_at IS NOT NULL AND EXISTS (SELECT 1 FROM agenda x WHERE x.oportunidad_id = v_id AND x.tipo = 'visita' AND x.estado <> 'cancelada') THEN 'visita'
+                          ELSE 'nuevo' END
+       WHERE id = v_id;
+    ELSE
+      RETURN jsonb_build_object('ok', false, 'error', 'acción no válida');
+    END IF;
+    RETURN jsonb_build_object('ok', true, 'id', v_id, 'accion', p->>'accion');
 
   ELSIF v_op = 'obra_version' THEN   -- modificación de una línea (mod n) o nueva extensión (ext n)
     IF NOT r4_puede(v_rol, 'obras') THEN RETURN sin_permiso; END IF;
@@ -1346,11 +1673,19 @@ BEGIN
     IF v_id IS NULL AND EXISTS (SELECT 1 FROM presupuestos WHERE lower(codigo) = lower(trim(coalesce(p->>'codigo', '')))) THEN
       RETURN jsonb_build_object('ok', false, 'error', 'ya existe un presupuesto con el nº ' || trim(p->>'codigo'));
     END IF;
+    IF v_id IS NULL AND nullif(p->>'ampliacion_de', '') IS NOT NULL THEN   -- ampliación de un presupuesto aceptado: R4-26085-A1, -A2…
+      SELECT * INTO pr2 FROM presupuestos WHERE id = (p->>'ampliacion_de')::bigint;
+      IF NOT FOUND OR pr2.estado <> 'aceptado' OR pr2.obra_id IS NULL OR pr2.ampliacion_de IS NOT NULL THEN
+        RETURN jsonb_build_object('ok', false, 'error', 'solo se amplía un presupuesto aceptado que ya tiene obra');
+      END IF;
+      q := pr2.codigo || '-A' || (SELECT coalesce(max(substring(codigo FROM '-A([0-9]+)$')::int), 0) + 1 FROM presupuestos WHERE ampliacion_de = pr2.id);
+    END IF;
     IF v_id IS NULL THEN
       INSERT INTO presupuestos (codigo, titulo, cliente_id, oportunidad_id, ubicacion, ajuste_pct, notas, origen, created_by,
-                                fecha, cabecera, autor, gg_pct, bi_pct, iva_pct, validez_dias, condiciones)
-      VALUES (coalesce(nullif(left(trim(p->>'codigo'), 40), ''), r4_siguiente_serie()), left(trim(p->>'titulo'), 200), nullif(p->>'cliente_id', '')::bigint,
-              nullif(p->>'oportunidad_id', '')::bigint, nullif(left(p->>'ubicacion', 200), ''),
+                                fecha, cabecera, autor, gg_pct, bi_pct, iva_pct, validez_dias, condiciones, ampliacion_de)
+      VALUES (coalesce(q, nullif(left(trim(p->>'codigo'), 40), ''), r4_siguiente_serie()), left(trim(p->>'titulo'), 200),
+              coalesce(nullif(p->>'cliente_id', '')::bigint, pr2.cliente_id),
+              CASE WHEN pr2.id IS NULL THEN nullif(p->>'oportunidad_id', '')::bigint END, coalesce(nullif(left(p->>'ubicacion', 200), ''), pr2.ubicacion),
               coalesce(nullif(p->>'ajuste_pct', '')::numeric, 0), nullif(left(p->>'notas', 2000), ''),
               coalesce(nullif(p->>'origen', ''), 'plataforma'), v_quien,
               coalesce(nullif(p->>'fecha', '')::date, (now() AT TIME ZONE 'Europe/Madrid')::date),
@@ -1359,8 +1694,11 @@ BEGIN
               coalesce(nullif(p->>'bi_pct', '')::numeric, r4_cfg_num('presupuesto_bi'), 0),
               coalesce(nullif(p->>'iva_pct', '')::numeric, r4_cfg_num('presupuesto_iva'), 21),
               coalesce(nullif(p->>'validez_dias', '')::int, r4_cfg_num('presupuesto_validez')::int, 30),
-              coalesce(nullif(left(p->>'condiciones', 4000), ''), (SELECT valor FROM r4_config WHERE clave = 'presupuesto_condiciones')))
+              coalesce(nullif(left(p->>'condiciones', 4000), ''), (SELECT valor FROM r4_config WHERE clave = 'presupuesto_condiciones')), pr2.id)
       RETURNING * INTO pr;
+      IF pr.oportunidad_id IS NOT NULL THEN   -- la solicitud pasa a «presupuesto» (pendiente hasta que se envíe)
+        UPDATE oportunidades SET etapa = 'presupuesto', updated_at = now() WHERE id = pr.oportunidad_id AND etapa IN ('nuevo', 'contactado', 'visita');
+      END IF;
     ELSE
       UPDATE presupuestos SET titulo = coalesce(nullif(left(trim(p->>'titulo'), 200), ''), titulo),
              cliente_id = CASE WHEN p ? 'cliente_id' THEN nullif(p->>'cliente_id', '')::bigint ELSE cliente_id END,
@@ -1417,7 +1755,7 @@ BEGIN
       END IF;
     END IF;
     IF v_id IS NULL THEN
-      INSERT INTO eventos (agente, texto, ref) VALUES ('DIRECCION', 'Presupuesto ' || pr.codigo || ' creado' ||
+      INSERT INTO eventos (agente, texto, ref) VALUES ('DIRECCION', CASE WHEN pr.ampliacion_de IS NOT NULL THEN 'Ampliación ' ELSE 'Presupuesto ' END || pr.codigo || ' creado' ||
         CASE WHEN pr.origen = 'xls' THEN ' desde mediciones (Excel)' WHEN pr.origen = 'bc3' THEN ' desde mediciones (BC3)' ELSE '' END || ': ' || pr.titulo || '.', 'presupuesto:' || pr.id);
     END IF;
     RETURN jsonb_build_object('ok', true, 'id', pr.id, 'codigo', pr.codigo, 'totales', r4_presupuesto_totales(pr.id));
@@ -1429,10 +1767,38 @@ BEGIN
       IF NOT r4_puede(v_rol, 'presupuestos') THEN RETURN sin_permiso; END IF;
       IF pr.estado = 'aceptado' THEN RETURN jsonb_build_object('ok', false, 'error', 'ya está aceptado y tiene obra'); END IF;
       UPDATE presupuestos SET estado = p->>'estado', updated_at = now() WHERE id = v_id;
+      IF pr.oportunidad_id IS NOT NULL AND pr.ampliacion_de IS NULL THEN   -- el recorrido de la solicitud sigue al presupuesto
+        IF p->>'estado' = 'rechazado' THEN
+          UPDATE oportunidades SET etapa = 'perdido', motivo_perdida = 'Presupuesto ' || pr.codigo || ' no aceptado', updated_at = now()
+           WHERE id = pr.oportunidad_id AND etapa IN ('nuevo', 'contactado', 'visita', 'presupuesto')
+             AND NOT EXISTS (SELECT 1 FROM presupuestos x WHERE x.oportunidad_id = pr.oportunidad_id AND x.id <> pr.id AND x.estado IN ('borrador', 'enviado'));
+        ELSE
+          UPDATE oportunidades SET etapa = 'presupuesto', motivo_perdida = NULL, updated_at = now()
+           WHERE id = pr.oportunidad_id AND (etapa IN ('nuevo', 'contactado', 'visita') OR (etapa = 'perdido' AND motivo_perdida LIKE 'Presupuesto % no aceptado'));
+        END IF;
+      END IF;
       RETURN jsonb_build_object('ok', true, 'id', v_id, 'estado', p->>'estado');
     ELSIF p->>'estado' = 'aceptado' THEN    -- Dirección aprueba: el presupuesto se «cuelga» en Obras
       IF NOT r4_puede(v_rol, 'aprobar') THEN RETURN sin_permiso; END IF;
       IF pr.estado = 'aceptado' THEN RETURN jsonb_build_object('ok', false, 'error', 'ya estaba aceptado'); END IF;
+      IF pr.ampliacion_de IS NOT NULL THEN   -- ampliación: no abre obra, suma una extensión a la obra del presupuesto original
+        SELECT * INTO pr2 FROM presupuestos WHERE id = pr.ampliacion_de;
+        IF pr2.obra_id IS NULL OR NOT EXISTS (SELECT 1 FROM obras WHERE id = pr2.obra_id) THEN
+          RETURN jsonb_build_object('ok', false, 'error', 'el presupuesto original no tiene obra abierta');
+        END IF;
+        tot := r4_presupuesto_totales(v_id);
+        IF coalesce((tot->>'total')::numeric, 0) = 0 THEN
+          RETURN jsonb_build_object('ok', false, 'error', 'la ampliación no tiene importe: añade sus partidas con precio antes de aceptarla');
+        END IF;
+        SELECT coalesce(max(linea), 0) + 1 INTO lin FROM obra_presupuestos WHERE obra_id = pr2.obra_id;
+        INSERT INTO obra_presupuestos (obra_id, linea, version, importe, jornadas, material, motivo, created_by)
+        VALUES (pr2.obra_id, lin, 0, (tot->>'total')::numeric, (tot->>'jornadas')::numeric, (tot->>'material')::numeric,
+                left('Ampliación ' || pr.codigo || ' · ' || pr.titulo, 300), v_quien);
+        UPDATE presupuestos SET estado = 'aceptado', obra_id = pr2.obra_id, updated_at = now() WHERE id = v_id;
+        INSERT INTO eventos (agente, texto, ref) VALUES ('DIRECCION', 'Ampliación ' || pr.codigo || ' aceptada (' || (tot->>'total')
+          || ' €): suma a la obra ' || pr2.codigo || ' como extensión ' || lin || '; plazo y planning recalculados.', 'obra:' || pr2.obra_id);
+        RETURN jsonb_build_object('ok', true, 'id', v_id, 'estado', 'aceptado', 'obra_id', pr2.obra_id, 'ampliacion', true, 'linea', lin);
+      END IF;
       IF EXISTS (SELECT 1 FROM obras WHERE lower(codigo) = lower(pr.codigo)) THEN
         RETURN jsonb_build_object('ok', false, 'error', 'ya existe una obra con el código ' || pr.codigo);
       END IF;
@@ -1471,10 +1837,12 @@ DECLARE
   v      text;
   m      mensajes%ROWTYPE;
   res    jsonb;
+  gs     jsonb;
+  v_txt  text;
   permitidas text[] := ARRAY['evolution_url','evolution_instancia','wa_destino_direccion','wa_campos','eco_activo','gmail_cuenta','plataforma_url',
                              'objetivo_beneficio','umbral_ci','coste_jornada_oficial','coste_jornada_peon','dias_nomina','correo_materiales','ventas_anuales_ref',
                              'presupuesto_ultimo','presupuesto_iva','presupuesto_gg','presupuesto_bi','presupuesto_validez','presupuesto_condiciones',
-                             'empresa_nombre','empresa_cif','empresa_direccion','empresa_telefonos','empresa_email','empresa_web'];
+                             'empresa_nombre','empresa_cif','empresa_direccion','empresa_telefonos','empresa_email','empresa_web','solicitud_rechazo_texto'];
   v_actor text := lower(coalesce(p->'actor'->>'email', ''));
   v_via   text := coalesce(p->'actor'->>'via', '');
   v_rol   text;
@@ -1542,6 +1910,14 @@ BEGIN
       res := res - 'mensajes' - 'clientes' - 'oportunidades' - 'inmuebles'
              || jsonb_build_object('kpis', '{}'::jsonb, 'canales', '{}'::jsonb);
     END IF;
+    IF r4_puede(v_rol, 'crm') THEN   -- recorrido de cada solicitud: su último presupuesto y la obra que abrió (v1.9)
+      res := jsonb_set(res, '{oportunidades}', (
+        SELECT coalesce(jsonb_agg(t.e || jsonb_build_object('pres_id', pr.id, 'pres_codigo', pr.codigo, 'pres_estado', pr.estado, 'pres_fecha', pr.fecha,
+                 'obra_id', (SELECT ob.id FROM obras ob WHERE ob.oportunidad_id = (t.e->>'id')::bigint ORDER BY ob.id DESC LIMIT 1)) ORDER BY t.ord), '[]'::jsonb)
+          FROM jsonb_array_elements(res->'oportunidades') WITH ORDINALITY AS t(e, ord)
+          LEFT JOIN LATERAL (SELECT p2.id, p2.codigo, p2.estado, p2.fecha FROM presupuestos p2
+                              WHERE p2.oportunidad_id = (t.e->>'id')::bigint AND p2.ampliacion_de IS NULL ORDER BY p2.updated_at DESC LIMIT 1) pr ON true));
+    END IF;
     IF NOT (r4_puede(v_rol, 'costes') OR r4_puede(v_rol, 'personal')) THEN
       res := jsonb_set(res, '{config}', (res->'config') - 'coste_jornada_oficial' - 'coste_jornada_peon' - 'ventas_anuales_ref'
                                          - 'objetivo_beneficio' - 'umbral_ci' - 'dias_nomina');
@@ -1554,12 +1930,19 @@ BEGIN
           'evolution_url', CASE WHEN coalesce(res->'config'->>'evolution_url','') <> '' THEN 'configurada' ELSE '' END,
           'wa_destino_direccion', CASE WHEN coalesce(res->'config'->>'wa_destino_direccion','') <> '' THEN '•••' || right(res->'config'->>'wa_destino_direccion', 3) ELSE '' END));
     END IF;
-    RETURN jsonb_build_object('ok', true, 'data', res || r4_gestion_summary(v_rol) || jsonb_build_object(
+    gs := r4_gestion_summary(v_rol);
+    IF NOT r4_puede(v_rol, 'agenda_todos') AND jsonb_array_length(coalesce(gs->'agenda', '[]'::jsonb)) > 0 THEN
+      gs := jsonb_set(gs, '{agenda}', (SELECT coalesce(jsonb_agg(CASE WHEN e->>'tipo' = 'personal' AND e->>'usuario_email' <> lower(v_actor)
+               THEN e || jsonb_build_object('titulo', 'Ocupado (personal)', 'lugar', NULL, 'notas', NULL, 'cliente_id', NULL, 'cliente_nombre', NULL, 'obra_id', NULL, 'oportunidad_id', NULL)
+               ELSE e END ORDER BY ord), '[]'::jsonb)
+        FROM jsonb_array_elements(gs->'agenda') WITH ORDINALITY AS t(e, ord)));
+    END IF;
+    RETURN jsonb_build_object('ok', true, 'data', res || gs || jsonb_build_object(
       'yo', jsonb_build_object('email', v_actor, 'rol', v_rol, 'via', v_via),
       'usuarios', CASE WHEN v_rol = 'direccion' THEN (
         SELECT coalesce(jsonb_agg(to_jsonb(t) ORDER BY (t.estado = 'pendiente') DESC, t.created_at DESC), '[]'::jsonb) FROM (
           SELECT u2.email, u2.nombre, u2.foto, u2.rol, u2.estado, u2.solicitud, u2.cliente_id, u2.aprobado_por, u2.aprobado_at,
-                 u2.ultimo_acceso, u2.accesos, u2.created_at,
+                 u2.ultimo_acceso, u2.accesos, u2.created_at, u2.telefono,
                  (SELECT c.id FROM clientes c WHERE lower(c.email) = u2.email ORDER BY c.id LIMIT 1) AS cliente_sugerido
             FROM usuarios u2) t)
       ELSE NULL END));
@@ -1575,7 +1958,7 @@ BEGIN
 
   ELSIF v_op = 'usuario_set' THEN
     v_obj := lower(coalesce(p->>'email', ''));
-    IF v_obj = v_actor THEN RETURN jsonb_build_object('ok', false, 'error', 'no puedes cambiar tu propio acceso'); END IF;
+    IF v_obj = v_actor AND (p ? 'rol' OR p ? 'estado') THEN RETURN jsonb_build_object('ok', false, 'error', 'no puedes cambiar tu propio acceso'); END IF;   -- su WhatsApp sí
     SELECT * INTO u FROM usuarios WHERE email = v_obj;
     IF NOT FOUND THEN RETURN jsonb_build_object('ok', false, 'error', 'usuario no encontrado'); END IF;
     -- Un cliente siempre va vinculado a su ficha del CRM (la elegida o la que coincide por email)
@@ -1585,10 +1968,16 @@ BEGIN
         RETURN jsonb_build_object('ok', false, 'error', 'elige la ficha de cliente del CRM que verá esta cuenta');
       END IF;
     END IF;
+    IF p ? 'telefono' AND nullif(regexp_replace(coalesce(p->>'telefono', ''), '[^0-9]', '', 'g'), '') IS NOT NULL THEN
+      IF length(r4_tel_norm(p->>'telefono')) NOT BETWEEN 10 AND 15 THEN RETURN jsonb_build_object('ok', false, 'error', 'teléfono no válido: 9 cifras, o con su prefijo internacional'); END IF;
+      SELECT coalesce(nullif(x.nombre, ''), x.email) INTO v_txt FROM usuarios x WHERE x.email <> v_obj AND r4_tel_norm(x.telefono) = r4_tel_norm(p->>'telefono') LIMIT 1;
+      IF v_txt IS NOT NULL THEN RETURN jsonb_build_object('ok', false, 'error', 'ese teléfono ya es el de ' || v_txt || ': ATLAS no sabría quién le escribe'); END IF;
+    END IF;
     UPDATE usuarios SET
       rol    = CASE WHEN p->>'rol' IN ('direccion','tecnico','comercial','administracion','encargado','colaborador','cliente') THEN p->>'rol' ELSE rol END,
       cliente_id = CASE WHEN coalesce(nullif(p->>'rol', ''), rol) = 'cliente' THEN v_cli ELSE NULL END,
       estado = CASE WHEN p->>'estado' IN ('activo','bloqueado') THEN p->>'estado' ELSE estado END,
+      telefono = CASE WHEN p ? 'telefono' THEN nullif(regexp_replace(coalesce(p->>'telefono', ''), '[^0-9+]', '', 'g'), '') ELSE telefono END,
       aprobado_por = CASE WHEN p->>'estado' = 'activo' AND u.estado <> 'activo' THEN coalesce(nullif(v_actor,''), 'direccion') ELSE aprobado_por END,
       aprobado_at  = CASE WHEN p->>'estado' = 'activo' AND u.estado <> 'activo' THEN now() ELSE aprobado_at END,
       updated_at = now()
@@ -1605,7 +1994,7 @@ BEGIN
   ELSIF v_op = 'set_config' THEN
     FOR k, v IN SELECT * FROM jsonb_each_text(coalesce(p->'config', '{}'::jsonb)) LOOP
       IF k = ANY (permitidas) THEN
-        INSERT INTO r4_config (clave, valor) VALUES (k, left(trim(coalesce(v,'')), CASE WHEN k = 'presupuesto_condiciones' THEN 4000 ELSE 500 END))
+        INSERT INTO r4_config (clave, valor) VALUES (k, left(trim(coalesce(v,'')), CASE WHEN k = 'presupuesto_condiciones' THEN 4000 WHEN k = 'solicitud_rechazo_texto' THEN 2000 ELSE 500 END))
         ON CONFLICT (clave) DO UPDATE SET valor = EXCLUDED.valor, updated_at = now();
       END IF;
     END LOOP;
@@ -1670,7 +2059,231 @@ BEGIN
 END
 $fn$;
 
+-- ---------------------------------------------------------------------
+-- 6) ATLAS para el equipo (WhatsApp interno): agenda y tareas de obra por texto o audio (v1.9)
+--    La llama el flujo n8n «R4 · ATLAS equipo» con SELECT r4_atlas(<json>::jsonb). No pasa por el navegador.
+--    p = {op:'contexto', telefono}                       → quién escribe, qué día es y qué obras hay (para el prompt de la IA)
+--    p = {telefono, accion:{tipo, ...}}                  → ejecuta y devuelve {respuesta (texto para WhatsApp), imagen (agenda del día)}
+--    tipos: cita_crear · agenda_consultar · cita_cancelar · tarea_crear · tareas_consultar · tarea_hecha · ayuda
+-- ---------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION r4_fecha_es(d date) RETURNS text LANGUAGE sql IMMUTABLE AS $fn$
+  SELECT (ARRAY['lun','mar','mié','jue','vie','sáb','dom'])[extract(isodow FROM d)::int] || ' ' || extract(day FROM d)::int || ' '
+      || (ARRAY['ene','feb','mar','abr','may','jun','jul','ago','sep','oct','nov','dic'])[extract(month FROM d)::int]
+$fn$;
+
+-- Teléfono comparable: solo cifras, sin «00» delante; los de 9 cifras son españoles (34…). Así +44…600000001 no pasa por el 600000001 de R4.
+CREATE OR REPLACE FUNCTION r4_tel_norm(t text) RETURNS text LANGUAGE sql IMMUTABLE AS $fn$
+  SELECT CASE WHEN length(d) = 9 THEN '34' || d ELSE d END
+    FROM (SELECT regexp_replace(regexp_replace(coalesce(t, ''), '[^0-9]', '', 'g'), '^00', '') AS d) x
+$fn$;
+
+CREATE OR REPLACE FUNCTION r4_atlas(p jsonb) RETURNS jsonb LANGUAGE plpgsql AS $fn$
+DECLARE
+  v_tel   text := r4_tel_norm(p->>'telefono');
+  a       jsonb := coalesce(p->'accion', '{}'::jsonb);
+  v_tipo  text := coalesce(a->>'tipo', '');
+  hoy     date := (now() AT TIME ZONE 'Europe/Madrid')::date;
+  u       usuarios%ROWTYPE;
+  u2      usuarios%ROWTYPE;
+  o       obras%ROWTYPE;
+  ag      agenda%ROWTYPE;
+  v_fecha date;
+  v_hasta date;
+  v_ini   timestamptz;
+  v_todo  boolean;
+  v_txt   text;
+  v_obra  text;
+  n       int;
+  k       int;
+  r       record;
+  filas   jsonb := '[]'::jsonb;
+  lineas  text := '';
+  ayuda   text := E'Soy ATLAS. Puedo llevarte la agenda y las tareas de obra:\n• «Apunta visita con el arquitecto mañana a las 9:30 en Son Ferriol»\n• «¿Qué tengo hoy?» · «Agenda de la semana»\n• «Anula la cita de mañana a las 9:30»\n• «Tarea para la obra 36: llevar dos borriquetas»\n• «¿Qué tareas tiene la obra 36?» · «Hecha la 2 de la obra 36»';
+  dice    text;
+BEGIN
+  IF length(v_tel) < 10 THEN RETURN jsonb_build_object('ok', true, 'equipo', false); END IF;
+  SELECT * INTO u FROM usuarios
+   WHERE estado = 'activo' AND rol IN ('direccion','tecnico','comercial','administracion','encargado')
+     AND r4_tel_norm(telefono) = v_tel
+   ORDER BY (rol = 'direccion') DESC, email LIMIT 1;
+  IF NOT FOUND THEN RETURN jsonb_build_object('ok', true, 'equipo', false); END IF;   -- no es del equipo: lo atiende ATLAS de clientes
+
+  IF coalesce(p->>'op', '') = 'contexto' THEN
+    RETURN jsonb_build_object('ok', true, 'equipo', true,
+      'usuario', jsonb_build_object('email', u.email, 'nombre', coalesce(nullif(u.nombre, ''), u.email), 'rol', u.rol),
+      'hoy', to_char(hoy, 'YYYY-MM-DD'), 'dia_semana', (ARRAY['lunes','martes','miércoles','jueves','viernes','sábado','domingo'])[extract(isodow FROM hoy)::int],
+      'hora', to_char(now() AT TIME ZONE 'Europe/Madrid', 'HH24:MI'),
+      'obras', (SELECT coalesce(jsonb_agg(jsonb_build_object('codigo', x.codigo, 'titulo', x.titulo) ORDER BY x.id DESC), '[]'::jsonb)
+                  FROM (SELECT id, codigo, titulo FROM obras WHERE estado IN ('planificada','en_curso','parada') ORDER BY id DESC LIMIT 40) x),
+      'personas', (SELECT coalesce(jsonb_agg(coalesce(nullif(x.nombre, ''), x.email) ORDER BY x.nombre), '[]'::jsonb)
+                     FROM usuarios x WHERE x.estado = 'activo' AND x.rol IN ('direccion','tecnico','comercial','administracion','encargado')),
+      -- a dónde contesta el flujo: Evolution (la apikey vive solo en la credencial de n8n) y la plataforma que dibuja la imagen de la agenda
+      'wa', (SELECT jsonb_build_object('url', rtrim(coalesce(max(valor) FILTER (WHERE clave = 'evolution_url'), ''), '/'),
+                                       'instancia', coalesce(max(valor) FILTER (WHERE clave = 'evolution_instancia'), ''),
+                                       'plataforma_url', rtrim(coalesce(max(valor) FILTER (WHERE clave = 'plataforma_url'), ''), '/'))
+               FROM r4_config WHERE clave IN ('evolution_url', 'evolution_instancia', 'plataforma_url')));
+  END IF;
+
+  dice := coalesce(nullif(split_part(coalesce(u.nombre, ''), ' ', 1), ''), 'equipo');
+
+  -- ---------- agenda ----------
+  IF v_tipo IN ('cita_crear', 'agenda_consultar', 'cita_cancelar') THEN
+    IF NOT r4_puede(u.rol, 'agenda') THEN RETURN jsonb_build_object('ok', true, 'equipo', true, 'respuesta', 'Tu acceso no incluye la agenda.'); END IF;
+    u2 := u;
+    IF nullif(trim(coalesce(a->>'para', a->>'de', '')), '') IS NOT NULL AND lower(trim(coalesce(a->>'para', a->>'de'))) NOT IN ('mi', 'mí', 'yo', 'todos', 'equipo') THEN
+      SELECT * INTO u2 FROM usuarios x WHERE x.estado = 'activo' AND x.rol IN ('direccion','tecnico','comercial','administracion','encargado')
+         AND (lower(x.email) = lower(trim(coalesce(a->>'para', a->>'de'))) OR x.nombre ILIKE '%' || replace(replace(trim(coalesce(a->>'para', a->>'de')), '%', ''), '_', '') || '%')
+       ORDER BY x.nombre LIMIT 1;
+      IF NOT FOUND THEN RETURN jsonb_build_object('ok', true, 'equipo', true, 'respuesta', 'No encuentro a «' || left(coalesce(a->>'para', a->>'de'), 40) || '» en el equipo de la plataforma.'); END IF;
+    END IF;
+    IF coalesce(a->>'fecha', '') !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' THEN v_fecha := hoy; ELSE v_fecha := (a->>'fecha')::date; END IF;
+
+    IF v_tipo = 'cita_crear' THEN
+      IF nullif(trim(a->>'titulo'), '') IS NULL OR coalesce(a->>'fecha', '') !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' THEN
+        RETURN jsonb_build_object('ok', true, 'equipo', true, 'respuesta', 'Para apuntar la cita necesito con quién o qué es y el día (y la hora si la hay). Ejemplo: «visita con el arquitecto el martes a las 9:30».');
+      END IF;
+      IF u2.email <> u.email AND NOT r4_puede(u.rol, 'agenda_todos') THEN
+        RETURN jsonb_build_object('ok', true, 'equipo', true, 'respuesta', 'Solo Dirección y secretaría apuntan citas en la agenda de otra persona.');
+      END IF;
+      v_todo := coalesce(a->>'hora', '') !~ '^[0-9]{1,2}:[0-9]{2}$';
+      v_ini := ((a->>'fecha') || ' ' || CASE WHEN v_todo THEN '00:00' ELSE a->>'hora' END)::timestamp AT TIME ZONE 'Europe/Madrid';
+      INSERT INTO agenda (titulo, tipo, inicio, fin, todo_el_dia, usuario_email, lugar, notas, origen, created_by)
+      VALUES (left(trim(a->>'titulo'), 200),
+              CASE WHEN a->>'clase' IN ('visita','reunion','obra','llamada','cita','personal') THEN a->>'clase' ELSE 'cita' END, v_ini,
+              CASE WHEN v_todo THEN v_ini + interval '1 day' - interval '1 minute'
+                   ELSE v_ini + make_interval(mins => least(greatest(coalesce(nullif(a->>'duracion_min', '')::int, 60), 5), 1440)) END,
+              v_todo, u2.email, nullif(left(trim(a->>'lugar'), 200), ''), nullif(left(trim(a->>'notas'), 1000), ''), 'whatsapp', u.email)
+      RETURNING * INTO ag;
+      INSERT INTO eventos (agente, texto, ref) VALUES ('ATLAS', 'Cita por WhatsApp de ' || dice || ': «' || left(ag.titulo, 80) || '» el '
+        || r4_fecha_es(v_fecha) || CASE WHEN v_todo THEN '' ELSE ' a las ' || to_char(v_ini AT TIME ZONE 'Europe/Madrid', 'HH24:MI') END || '.', 'agenda:' || ag.id);
+      RETURN jsonb_build_object('ok', true, 'equipo', true, 'accion', v_tipo, 'id', ag.id,
+        'respuesta', '✅ Apuntado en ' || CASE WHEN u2.email = u.email THEN 'tu agenda' ELSE 'la agenda de ' || coalesce(nullif(u2.nombre, ''), u2.email) END
+          || E'\n*' || r4_fecha_es(v_fecha) || CASE WHEN v_todo THEN '' ELSE ' · ' || to_char(v_ini AT TIME ZONE 'Europe/Madrid', 'HH24:MI') END || '* · ' || ag.titulo
+          || coalesce(E'\n📍 ' || ag.lugar, ''));
+
+    ELSIF v_tipo = 'cita_cancelar' THEN
+      SELECT count(*) INTO n FROM agenda x WHERE x.usuario_email = u2.email AND x.estado = 'activa'
+         AND (x.inicio AT TIME ZONE 'Europe/Madrid')::date = v_fecha
+         AND (coalesce(a->>'hora', '') !~ '^[0-9]{1,2}:[0-9]{2}$' OR to_char(x.inicio AT TIME ZONE 'Europe/Madrid', 'HH24:MI') = lpad(a->>'hora', 5, '0'))
+         AND (nullif(trim(a->>'titulo'), '') IS NULL OR x.titulo ILIKE '%' || replace(replace(trim(a->>'titulo'), '%', ''), '_', '') || '%');
+      IF n = 0 THEN RETURN jsonb_build_object('ok', true, 'equipo', true, 'respuesta', 'No encuentro esa cita el ' || r4_fecha_es(v_fecha) || '.'); END IF;
+      IF n > 1 THEN RETURN jsonb_build_object('ok', true, 'equipo', true, 'respuesta', 'Hay ' || n || ' citas el ' || r4_fecha_es(v_fecha) || ': dime la hora de la que quieres anular.'); END IF;
+      IF u2.email <> u.email AND NOT r4_puede(u.rol, 'agenda_todos') THEN
+        RETURN jsonb_build_object('ok', true, 'equipo', true, 'respuesta', 'Solo puedes anular tus citas.');
+      END IF;
+      UPDATE agenda x SET estado = 'cancelada', updated_at = now() WHERE x.usuario_email = u2.email AND x.estado = 'activa'
+         AND (x.inicio AT TIME ZONE 'Europe/Madrid')::date = v_fecha
+         AND (coalesce(a->>'hora', '') !~ '^[0-9]{1,2}:[0-9]{2}$' OR to_char(x.inicio AT TIME ZONE 'Europe/Madrid', 'HH24:MI') = lpad(a->>'hora', 5, '0'))
+         AND (nullif(trim(a->>'titulo'), '') IS NULL OR x.titulo ILIKE '%' || replace(replace(trim(a->>'titulo'), '%', ''), '_', '') || '%')
+      RETURNING * INTO ag;
+      IF ag.tipo = 'visita' AND ag.oportunidad_id IS NOT NULL THEN
+        UPDATE oportunidades SET visita_at = NULL, etapa = CASE WHEN etapa = 'visita' THEN 'contactado' ELSE etapa END, updated_at = now() WHERE id = ag.oportunidad_id;
+      END IF;
+      INSERT INTO eventos (agente, texto, ref) VALUES ('ATLAS', 'Cita anulada por WhatsApp (' || dice || '): «' || left(ag.titulo, 80) || '».', 'agenda:' || ag.id);
+      RETURN jsonb_build_object('ok', true, 'equipo', true, 'accion', v_tipo, 'id', ag.id, 'respuesta', '🗑 Anulada: ' || ag.titulo || ' (' || r4_fecha_es(v_fecha) || ').');
+
+    ELSE   -- agenda_consultar: un día (por defecto hoy) o varios (dias: 7 = semana)
+      n := least(greatest(coalesce(nullif(a->>'dias', '')::int, 1), 1), 14);
+      v_hasta := v_fecha + n - 1;
+      k := 0;
+      FOR r IN SELECT x.*, (x.inicio AT TIME ZONE 'Europe/Madrid')::date AS dia, to_char(x.inicio AT TIME ZONE 'Europe/Madrid', 'HH24:MI') AS h1,
+                      to_char(x.fin AT TIME ZONE 'Europe/Madrid', 'HH24:MI') AS h2, coalesce(nullif(us.nombre, ''), x.usuario_email) AS quien,
+                      -- lo personal de otra persona se ve como «ocupado» (salvo Dirección y secretaría)
+                      CASE WHEN x.tipo = 'personal' AND x.usuario_email <> u.email AND NOT r4_puede(u.rol, 'agenda_todos') THEN 'Ocupado (personal)' ELSE x.titulo END AS tit,
+                      CASE WHEN x.tipo = 'personal' AND x.usuario_email <> u.email AND NOT r4_puede(u.rol, 'agenda_todos') THEN NULL ELSE x.lugar END AS lug
+                 FROM agenda x LEFT JOIN usuarios us ON us.email = x.usuario_email
+                WHERE x.estado <> 'cancelada' AND (x.inicio AT TIME ZONE 'Europe/Madrid')::date BETWEEN v_fecha AND v_hasta
+                  AND (lower(trim(coalesce(a->>'de', ''))) IN ('todos', 'equipo') OR x.usuario_email = u2.email)
+                ORDER BY x.inicio, x.id LIMIT 60 LOOP
+        IF n > 1 AND (k = 0 OR r.dia <> v_hasta) THEN NULL; END IF;
+        lineas := lineas || E'\n' || CASE WHEN n > 1 THEN '_' || r4_fecha_es(r.dia) || '_ ' ELSE '' END
+          || '• ' || CASE WHEN r.todo_el_dia THEN 'Todo el día' ELSE r.h1 END || ' · ' || r.tit
+          || coalesce(' — ' || r.lug, '') || CASE WHEN lower(trim(coalesce(a->>'de', ''))) IN ('todos', 'equipo') THEN ' (' || split_part(r.quien, ' ', 1) || ')' ELSE '' END
+          || CASE WHEN r.estado = 'hecha' THEN ' ✔' ELSE '' END;
+        filas := filas || jsonb_build_object('dia', r4_fecha_es(r.dia), 'hora', CASE WHEN r.todo_el_dia THEN 'Día' ELSE r.h1 END, 'hasta', CASE WHEN r.todo_el_dia THEN '' ELSE r.h2 END,
+          'texto', r.tit, 'detalle', concat_ws(' · ', r.lug, CASE WHEN lower(trim(coalesce(a->>'de', ''))) IN ('todos', 'equipo') THEN r.quien END), 'tipo', r.tipo, 'hecha', r.estado = 'hecha');
+        k := k + 1;
+      END LOOP;
+      v_txt := CASE WHEN n = 1 THEN CASE WHEN v_fecha = hoy THEN 'Agenda de hoy' WHEN v_fecha = hoy + 1 THEN 'Agenda de mañana' ELSE 'Agenda' END || ' · ' || r4_fecha_es(v_fecha)
+                    ELSE 'Agenda · ' || r4_fecha_es(v_fecha) || ' → ' || r4_fecha_es(v_hasta) END;
+      RETURN jsonb_build_object('ok', true, 'equipo', true, 'accion', v_tipo, 'citas', k,
+        'respuesta', '🗓 *' || v_txt || '*' || CASE WHEN lower(trim(coalesce(a->>'de', ''))) IN ('todos', 'equipo') THEN ' (todo el equipo)' WHEN u2.email <> u.email THEN ' (' || coalesce(nullif(u2.nombre, ''), u2.email) || ')' ELSE '' END
+          || CASE WHEN k = 0 THEN E'\nSin citas.' ELSE lineas END,
+        'imagen', jsonb_build_object('titulo', v_txt, 'subtitulo', CASE WHEN lower(trim(coalesce(a->>'de', ''))) IN ('todos', 'equipo') THEN 'Todo el equipo' ELSE coalesce(nullif(u2.nombre, ''), u2.email) END,
+          'varios_dias', n > 1, 'filas', filas));
+    END IF;
+
+  -- ---------- tareas de obra ----------
+  ELSIF v_tipo IN ('tarea_crear', 'tareas_consultar', 'tarea_hecha') THEN
+    IF NOT r4_puede(u.rol, 'ver_obras') OR (v_tipo <> 'tareas_consultar' AND NOT r4_puede(u.rol, 'tareas')) THEN
+      RETURN jsonb_build_object('ok', true, 'equipo', true, 'respuesta', 'Tu acceso no incluye las tareas de obra.');
+    END IF;
+    v_obra := trim(coalesce(a->>'obra', ''));
+    IF v_obra <> '' THEN
+      SELECT * INTO o FROM obras x WHERE lower(x.codigo) = lower(v_obra) OR lower(x.codigo) = lower(regexp_replace(v_obra, '^(la |obra |n[ºo.]* ?)+', '', 'i')) LIMIT 1;
+      IF NOT FOUND THEN
+        SELECT count(*) INTO n FROM obras x WHERE x.estado NOT IN ('terminada', 'facturada') AND x.titulo ILIKE '%' || replace(replace(v_obra, '%', ''), '_', '') || '%';
+        IF n = 1 THEN SELECT * INTO o FROM obras x WHERE x.estado NOT IN ('terminada', 'facturada') AND x.titulo ILIKE '%' || replace(replace(v_obra, '%', ''), '_', '') || '%';
+        ELSE
+          RETURN jsonb_build_object('ok', true, 'equipo', true, 'respuesta', CASE WHEN n = 0 THEN 'No encuentro la obra «' || left(v_obra, 40) || '».' ELSE 'Hay ' || n || ' obras que se parecen a «' || left(v_obra, 40) || '».' END
+            || ' Dime el código. Obras abiertas:' || coalesce((SELECT string_agg(E'\n• ' || y.codigo || ' · ' || y.titulo, '' ORDER BY y.id DESC)
+                 FROM (SELECT id, codigo, titulo FROM obras WHERE estado IN ('planificada','en_curso','parada') ORDER BY id DESC LIMIT 15) y), ' ninguna.'));
+        END IF;
+      END IF;
+    END IF;
+
+    IF v_tipo = 'tarea_crear' THEN
+      IF nullif(trim(a->>'texto'), '') IS NULL THEN RETURN jsonb_build_object('ok', true, 'equipo', true, 'respuesta', '¿Qué tarea apunto? Ejemplo: «tarea para la obra 36: llevar dos borriquetas».'); END IF;
+      IF o.id IS NULL THEN
+        RETURN jsonb_build_object('ok', true, 'equipo', true, 'respuesta', '¿Para qué obra es? Obras abiertas:' || coalesce((SELECT string_agg(E'\n• ' || y.codigo || ' · ' || y.titulo, '' ORDER BY y.id DESC)
+                 FROM (SELECT id, codigo, titulo FROM obras WHERE estado IN ('planificada','en_curso','parada') ORDER BY id DESC LIMIT 15) y), ' ninguna.'));
+      END IF;
+      INSERT INTO obra_tareas (obra_id, texto, fecha_limite, asignado, origen, created_by)
+      VALUES (o.id, left(trim(a->>'texto'), 300), CASE WHEN coalesce(a->>'fecha', '') ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' THEN (a->>'fecha')::date END,
+              nullif(left(trim(a->>'asignado'), 80), ''), 'whatsapp', u.email) RETURNING id INTO k;
+      INSERT INTO eventos (agente, texto, ref) VALUES ('ATLAS', 'Tarea por WhatsApp de ' || dice || ' · obra ' || o.codigo || ': ' || left(trim(a->>'texto'), 120) || '.', 'obra:' || o.id);
+      RETURN jsonb_build_object('ok', true, 'equipo', true, 'accion', v_tipo, 'id', k,
+        'respuesta', '✅ Tarea apuntada · obra ' || o.codigo || ' (' || left(o.titulo, 40) || E')\n• ' || left(trim(a->>'texto'), 300)
+          || CASE WHEN coalesce(a->>'fecha', '') ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' THEN ' — para el ' || r4_fecha_es((a->>'fecha')::date) ELSE '' END);
+
+    ELSIF v_tipo = 'tarea_hecha' THEN
+      IF o.id IS NULL THEN RETURN jsonb_build_object('ok', true, 'equipo', true, 'respuesta', '¿De qué obra es la tarea? Ejemplo: «hecha la 2 de la obra 36».'); END IF;
+      k := NULL;
+      IF coalesce(a->>'numero', '') ~ '^[0-9]{1,3}$' THEN
+        SELECT t.id, t.texto INTO k, v_txt FROM (SELECT x.id, x.texto, row_number() OVER (ORDER BY x.fecha_limite NULLS LAST, x.id) AS rn
+                                 FROM obra_tareas x WHERE x.obra_id = o.id AND x.estado = 'pendiente') t WHERE t.rn = (a->>'numero')::int;
+      ELSIF nullif(trim(a->>'texto'), '') IS NOT NULL THEN
+        SELECT count(*), min(x.id) INTO n, k FROM obra_tareas x WHERE x.obra_id = o.id AND x.estado = 'pendiente' AND x.texto ILIKE '%' || replace(replace(trim(a->>'texto'), '%', ''), '_', '') || '%';
+        IF n <> 1 THEN k := NULL; END IF;
+        SELECT x.texto INTO v_txt FROM obra_tareas x WHERE x.id = k;
+      END IF;
+      IF k IS NULL THEN RETURN jsonb_build_object('ok', true, 'equipo', true, 'respuesta', 'No sé cuál de las tareas de la obra ' || o.codigo || ' es. Pídeme «tareas de la obra ' || o.codigo || '» y dime el número.'); END IF;
+      UPDATE obra_tareas SET estado = 'hecha', hecha_at = now(), hecha_por = u.email WHERE id = k;
+      RETURN jsonb_build_object('ok', true, 'equipo', true, 'accion', v_tipo, 'id', k, 'respuesta', '✔ Hecha · obra ' || o.codigo || ': ' || v_txt);
+
+    ELSE   -- tareas_consultar: de una obra (numeradas) o de todas (agrupadas)
+      k := 0;
+      FOR r IN SELECT x.*, ob.codigo, ob.titulo, row_number() OVER (PARTITION BY x.obra_id ORDER BY x.fecha_limite NULLS LAST, x.id) AS rn
+                 FROM obra_tareas x LEFT JOIN obras ob ON ob.id = x.obra_id
+                WHERE x.estado = 'pendiente' AND (o.id IS NULL OR x.obra_id = o.id)
+                ORDER BY ob.id DESC NULLS LAST, x.fecha_limite NULLS LAST, x.id LIMIT 60 LOOP
+        IF o.id IS NULL AND r.rn = 1 THEN lineas := lineas || E'\n*' || coalesce('Obra ' || r.codigo || ' · ' || left(r.titulo, 40), 'Oficina') || '*'; END IF;
+        lineas := lineas || E'\n' || r.rn || '. ' || r.texto || coalesce(' — ' || r4_fecha_es(r.fecha_limite), '') || coalesce(' (' || r.asignado || ')', '');
+        k := k + 1;
+      END LOOP;
+      RETURN jsonb_build_object('ok', true, 'equipo', true, 'accion', v_tipo, 'tareas', k,
+        'respuesta', '📋 *Tareas pendientes' || CASE WHEN o.id IS NOT NULL THEN ' · obra ' || o.codigo || ' (' || left(o.titulo, 40) || ')' ELSE '' END || '*'
+          || CASE WHEN k = 0 THEN E'\nNinguna pendiente.' ELSE lineas END);
+    END IF;
+  END IF;
+
+  RETURN jsonb_build_object('ok', true, 'equipo', true, 'accion', 'ayuda', 'respuesta', ayuda);
+EXCEPTION WHEN data_exception OR integrity_constraint_violation THEN
+  RETURN jsonb_build_object('ok', true, 'equipo', true, 'respuesta', 'No he podido apuntarlo: revisa la fecha y la hora (por ejemplo «el martes 16 a las 9:30»).');
+END
+$fn$;
+
 INSERT INTO eventos (agente, texto) VALUES ('SISTEMA', 'Esquema R4 v1 instalado o actualizado.');
 
 SELECT jsonb_build_object('ok', true, 'tablas', (SELECT count(*) FROM information_schema.tables
-        WHERE table_schema = 'public' AND table_name IN ('r4_config','clientes','organizaciones','inmuebles','oportunidades','mensajes','eventos','usuarios','operarios','obras','obra_presupuestos','partes','costes','articulos','movimientos','certificaciones','partidas','presupuestos','presupuesto_lineas','presupuesto_capitulos'))) AS r;
+        WHERE table_schema = 'public' AND table_name IN ('r4_config','clientes','organizaciones','inmuebles','oportunidades','mensajes','eventos','usuarios','operarios','obras','obra_presupuestos','partes','costes','articulos','movimientos','certificaciones','partidas','presupuestos','presupuesto_lineas','presupuesto_capitulos','agenda','obra_tareas'))) AS r;

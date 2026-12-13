@@ -315,4 +315,247 @@ BEGIN
   ASSERT (SELECT precio_mo FROM partidas WHERE id = pt.id) = 19, 'el summary conserva el resto';
   RAISE NOTICE 'Libro con desglose v1.7: OK';
 END $t$;
+
+-- 13) Puesta en marcha v1.9 (notas de voz 13 dic): subcontrata, fin por contrato, paradas, recorrido de la solicitud, agenda, tareas, ampliaciones y ATLAS equipo
+DO $t$
+DECLARE
+  dir  jsonb := jsonb_build_object('via', 'password');
+  sec  jsonb := jsonb_build_object('email', 'sonia@r4.test', 'via', 'google');
+  enc  jsonb := jsonb_build_object('email', 'encargado@r4.test', 'via', 'google');
+  com  jsonb := jsonb_build_object('email', 'comercial@r4.test', 'via', 'google');
+  clie jsonb := jsonb_build_object('email', 'cliente@r4.test', 'via', 'google');
+  cli  bigint := (SELECT id FROM clientes WHERE email = 'cliente@r4.test');
+  r jsonb; o jsonb; oid bigint; opid bigint; pid bigint; aid bigint; pid2 bigint; tid bigint; cita bigint; n int;
+BEGIN
+  -- obra por subcontrata: sin partes; coste = lo pactado (o lo facturado si es más); fin por contrato manda
+  r := r4_api(jsonb_build_object('op', 'obra_set', 'codigo', 'SUB-1', 'titulo', 'Hotel (subcontrata)', 'fecha_inicio', '2026-11-02', 'importe', '20000', 'jornadas', '0',
+        'ejecucion', 'subcontrata', 'subcontrata', 'Estructuras Benjamín', 'subcontrata_importe', '12000', 'subcontrata_material', 'true', 'fecha_fin_manual', '2027-01-04', 'actor', dir));
+  ASSERT r->>'ok' = 'true', 'obra subcontrata: ' || r::text; oid := (r->>'id')::bigint;
+  SELECT e INTO o FROM jsonb_array_elements(r4_obras_json(true)) e WHERE e->>'id' = oid::text;
+  ASSERT o->>'ejecucion' = 'subcontrata' AND o->>'fecha_fin' = '2027-01-04' AND o->>'fecha_fin_calculada' = '2026-11-02' AND (o->>'coste_subcontrata')::numeric = 12000
+     AND (o->>'margen_directo')::numeric = 40 AND (o->>'control_pendiente')::boolean = false, 'subcontrata: fin, coste y margen · ' || o::text;
+  PERFORM r4_api(jsonb_build_object('op', 'coste_add', 'tipo', 'directo', 'categoria', 'subcontrata', 'obra_id', oid, 'concepto', 'Certificación 1 subcontrata', 'importe', '6000', 'actor', dir));
+  SELECT e INTO o FROM jsonb_array_elements(r4_obras_json(true)) e WHERE e->>'id' = oid::text;
+  ASSERT (o->>'coste_subcontrata')::numeric = 12000 AND (o->>'subcontrata_facturado')::numeric = 6000 AND (o->>'avance')::numeric = 50 AND (o->>'coste_directo')::numeric = 12000, 'facturado no duplica el pactado · ' || o::text;
+  PERFORM r4_api(jsonb_build_object('op', 'coste_add', 'tipo', 'directo', 'categoria', 'subcontrata', 'obra_id', oid, 'concepto', 'Certificación 2 subcontrata', 'importe', '8000', 'actor', dir));
+  SELECT e INTO o FROM jsonb_array_elements(r4_obras_json(true)) e WHERE e->>'id' = oid::text;
+  ASSERT (o->>'coste_subcontrata')::numeric = 14000 AND (o->>'avance')::numeric = 100, 'si factura más de lo pactado, manda lo facturado';
+  r := r4_api(jsonb_build_object('op', 'obra_set', 'id', oid, 'avance_manual', '35', 'actor', dir));
+  ASSERT (SELECT (e->>'avance')::numeric FROM jsonb_array_elements(r4_obras_json(true)) e WHERE e->>'id' = oid::text) = 35, 'avance a mano';
+  -- quien no ve costes no cambia el importe pactado ni lo ve; el cliente no ve la subcontrata
+  INSERT INTO usuarios (email, rol, estado) VALUES ('tecnico@r4.test', 'tecnico', 'activo') ON CONFLICT (email) DO UPDATE SET rol = 'tecnico', estado = 'activo';
+  r := r4_api(jsonb_build_object('op', 'obra_set', 'id', oid, 'subcontrata_importe', '1', 'subcontrata', 'Benjamín Estructuras', 'actor', jsonb_build_object('email', 'tecnico@r4.test', 'via', 'google')));
+  ASSERT r->>'ok' = 'true' AND (SELECT subcontrata_importe FROM obras WHERE id = oid) = 12000 AND (SELECT subcontrata FROM obras WHERE id = oid) = 'Benjamín Estructuras', 'el técnico cambia el nombre pero no lo pactado: ' || r::text;
+  ASSERT NOT (SELECT e ? 'subcontrata_importe' FROM jsonb_array_elements(r4_obras_json(false)) e WHERE e->>'id' = oid::text), 'sin permiso de costes no viaja el importe';
+  UPDATE obras SET cliente_id = cli WHERE id = oid;
+  ASSERT NOT EXISTS (SELECT 1 FROM jsonb_array_elements(r4_portal(cli)->'obras') e WHERE e ? 'subcontrata' OR e ? 'ejecucion' OR e ? 'parada_motivo' OR e ? 'tareas_pendientes'), 'portal del cliente sin subcontrata';
+  r := r4_api(jsonb_build_object('op', 'obra_set', 'id', oid, 'fecha_fin_manual', '2026-10-01', 'actor', dir));
+  ASSERT r->>'ok' = 'false' AND r->>'error' LIKE '%anterior al inicio%', 'fin antes del inicio: ' || r::text;
+  ASSERT (SELECT fecha_fin_manual FROM obras WHERE id = oid) = '2027-01-04', 'el fin no cambió';
+
+  -- parar y reanudar: los laborables de la parada se suman al plazo calculado
+  r := r4_api(jsonb_build_object('op', 'obra_set', 'codigo', 'PAR-1', 'titulo', 'Obra que se para', 'fecha_inicio', '2026-11-02', 'oficiales', 2, 'peones', 0, 'importe', '10000', 'jornadas', '20', 'estado', 'en_curso', 'actor', dir));
+  pid := (r->>'id')::bigint;
+  ASSERT (SELECT e->>'fecha_fin' FROM jsonb_array_elements(r4_obras_json(true)) e WHERE e->>'id' = pid::text) = '2026-11-13', '20 jornadas ÷ 2 = 10 laborables';
+  r := r4_api(jsonb_build_object('op', 'obra_parar', 'id', pid, 'motivo', 'Falta licencia', 'actor', enc));
+  ASSERT r->>'forbidden' = 'true', 'el encargado no para obras';
+  r := r4_api(jsonb_build_object('op', 'obra_parar', 'id', pid, 'motivo', 'Falta licencia', 'actor', sec));
+  ASSERT r->>'ok' = 'true' AND (SELECT estado FROM obras WHERE id = pid) = 'parada' AND (SELECT parada_motivo FROM obras WHERE id = pid) = 'Falta licencia', 'parada: ' || r::text;
+  UPDATE obras SET parada_desde = current_date - 14 WHERE id = pid;    -- lleva dos semanas parada = 10 laborables
+  SELECT e INTO o FROM jsonb_array_elements(r4_obras_json(true)) e WHERE e->>'id' = pid::text;
+  ASSERT (o->>'dias_parada')::int = 10 AND o->>'fecha_fin' = '2026-11-27', 'parada en marcha corre el fin: ' || (o->>'fecha_fin');
+  r := r4_api(jsonb_build_object('op', 'obra_reanudar', 'id', pid, 'actor', sec));
+  ASSERT r->>'ok' = 'true' AND (r->>'dias')::int = 10 AND (SELECT dias_parada FROM obras WHERE id = pid) = 10 AND (SELECT parada_desde FROM obras WHERE id = pid) IS NULL, 'reanudar: ' || r::text;
+  ASSERT (SELECT estado FROM obras WHERE id = pid) = 'en_curso' AND (SELECT parada_estado_previo FROM obras WHERE id = pid) IS NULL, 'al reanudar vuelve a como estaba (en curso, aunque no tenga partes)';
+  -- una obra pendiente de inicio que se para y se reanuda sigue pendiente de inicio; la fecha de la parada no puede ser anterior a la obra
+  r := r4_api(jsonb_build_object('op', 'obra_set', 'codigo', 'PAR-2', 'titulo', 'Obra pendiente que se para', 'fecha_inicio', to_char(current_date + 30, 'YYYY-MM-DD'), 'importe', '5000', 'jornadas', '10', 'actor', dir));
+  pid2 := (r->>'id')::bigint;
+  r := r4_api(jsonb_build_object('op', 'obra_parar', 'id', pid2, 'fecha', '1999-01-01', 'actor', dir));
+  ASSERT r->>'ok' = 'false' AND r->>'error' LIKE '%anterior al inicio%' AND (SELECT estado FROM obras WHERE id = pid2) = 'planificada', 'parada con fecha antigua: ' || r::text;
+  r := r4_api(jsonb_build_object('op', 'obra_parar', 'id', pid2, 'motivo', 'Falta la licencia', 'actor', dir));
+  ASSERT r->>'ok' = 'true' AND (SELECT parada_estado_previo FROM obras WHERE id = pid2) = 'planificada', 'parar una pendiente: ' || r::text;
+  r := r4_api(jsonb_build_object('op', 'obra_reanudar', 'id', pid2, 'actor', dir));
+  ASSERT r->>'estado' = 'planificada', 'la pendiente sigue pendiente: ' || r::text;
+  r := r4_api(jsonb_build_object('op', 'obra_set', 'id', pid2, 'estado', 'parada', 'actor', dir));
+  r := r4_api(jsonb_build_object('op', 'obra_reanudar', 'id', pid2, 'actor', dir));
+  ASSERT r->>'estado' = 'planificada', 'parada puesta desde la ficha: también recuerda cómo estaba · ' || r::text;
+  -- de subcontrata a cuadrilla de R4: lo pactado deja de contar y no queda el nombre; lo ya facturado por ella sigue siendo coste
+  r := r4_api(jsonb_build_object('op', 'obra_set', 'id', oid, 'ejecucion', 'propia', 'actor', dir));
+  SELECT e INTO o FROM jsonb_array_elements(r4_obras_json(true)) e WHERE e->>'id' = oid::text;
+  ASSERT o->>'subcontrata' IS NULL AND o->>'subcontrata_importe' IS NULL AND (o->>'coste_subcontrata')::numeric = 14000 AND (SELECT NOT subcontrata_material FROM obras WHERE id = oid), 'a propia: ' || o::text;
+  DELETE FROM costes WHERE obra_id = oid AND categoria = 'subcontrata';
+  ASSERT (SELECT (e->>'coste_subcontrata')::numeric FROM jsonb_array_elements(r4_obras_json(true)) e WHERE e->>'id' = oid::text) = 0, 'propia y sin facturas de subcontrata: coste 0';
+  ASSERT (SELECT e->>'fecha_fin' FROM jsonb_array_elements(r4_obras_json(true)) e WHERE e->>'id' = pid::text) = '2026-11-27', 'el plazo conserva la parada';
+  r := r4_api(jsonb_build_object('op', 'obra_reanudar', 'id', pid, 'actor', sec));
+  ASSERT r->>'ok' = 'false', 'no se reanuda lo que no está parado';
+  -- parar desde «Datos» (estado) hace lo mismo
+  PERFORM r4_api(jsonb_build_object('op', 'obra_set', 'id', pid, 'estado', 'parada', 'actor', dir));
+  ASSERT (SELECT parada_desde FROM obras WHERE id = pid) = current_date, 'parada desde el formulario';
+  PERFORM r4_api(jsonb_build_object('op', 'obra_set', 'id', pid, 'estado', 'en_curso', 'actor', dir));
+  ASSERT (SELECT parada_desde FROM obras WHERE id = pid) IS NULL AND (SELECT dias_parada FROM obras WHERE id = pid) = 10, 'reanudar desde el formulario';
+
+  -- recorrido de la solicitud: aceptar → visita (agenda) → presupuesto → emitido → aceptado → obra pendiente de inicio
+  INSERT INTO oportunidades (cliente_id, titulo, etapa) VALUES (cli, 'Grietas en vigas (prueba)', 'nuevo') RETURNING id INTO opid;
+  r := r4_api(jsonb_build_object('op', 'solicitud_estado', 'id', opid, 'accion', 'aceptar', 'actor', enc));
+  ASSERT r->>'forbidden' = 'true', 'el encargado no decide solicitudes';
+  r := r4_api(jsonb_build_object('op', 'solicitud_estado', 'id', opid, 'accion', 'aceptar', 'actor', com));
+  ASSERT r->>'ok' = 'true' AND (SELECT etapa FROM oportunidades WHERE id = opid) = 'contactado', 'aceptar: ' || r::text;
+  r := r4_api(jsonb_build_object('op', 'agenda_set', 'titulo', 'Visita · Grietas en vigas', 'tipo', 'visita', 'fecha', '2026-12-15', 'hora', '09:30', 'duracion_min', '90',
+        'oportunidad_id', opid, 'cliente_id', cli, 'lugar', 'Av. de prueba 1', 'actor', com));
+  ASSERT r->>'ok' = 'true', 'visita: ' || r::text; cita := (r->>'id')::bigint;
+  ASSERT (SELECT etapa FROM oportunidades WHERE id = opid) = 'visita' AND (SELECT to_char(visita_at AT TIME ZONE 'Europe/Madrid', 'YYYY-MM-DD HH24:MI') FROM oportunidades WHERE id = opid) = '2026-12-15 09:30', 'la solicitud pasa a visita agendada';
+  ASSERT (SELECT usuario_email FROM agenda WHERE id = cita) = 'comercial@r4.test' AND (SELECT to_char(fin AT TIME ZONE 'Europe/Madrid', 'HH24:MI') FROM agenda WHERE id = cita) = '11:00', 'cita en la agenda de quien la apunta, 90 min';
+  -- agenda: cada uno la suya; secretaría y Dirección las de todos
+  r := r4_api(jsonb_build_object('op', 'agenda_set', 'id', cita, 'titulo', 'Otra cosa', 'actor', enc));
+  ASSERT r->>'forbidden' = 'true', 'el encargado no cambia la cita de otro';
+  r := r4_api(jsonb_build_object('op', 'agenda_set', 'titulo', 'Cita ajena', 'fecha', '2026-12-16', 'hora', '10:00', 'usuario_email', 'comercial@r4.test', 'actor', enc));
+  ASSERT r->>'forbidden' = 'true', 'el encargado no apunta en la agenda de otro';
+  r := r4_api(jsonb_build_object('op', 'agenda_set', 'titulo', 'Reunión de obra', 'tipo', 'obra', 'fecha', '2026-12-16', 'usuario_email', 'encargado@r4.test', 'actor', sec));
+  ASSERT r->>'ok' = 'true' AND (SELECT todo_el_dia FROM agenda WHERE id = (r->>'id')::bigint), 'secretaría apunta en la agenda del encargado (todo el día sin hora)';
+  r := r4_api(jsonb_build_object('op', 'agenda_set', 'titulo', 'Persona inexistente', 'fecha', '2026-12-16', 'usuario_email', 'nadie@r4.test', 'actor', dir));
+  ASSERT r->>'ok' = 'false', 'agenda de alguien sin acceso';
+  r := r4_api(jsonb_build_object('op', 'summary', 'actor', enc));
+  ASSERT jsonb_array_length(r->'data'->'agenda') = 2 AND jsonb_array_length(r->'data'->'agenda_personas') >= 3 AND (r->'data'->'agenda'->0->>'hora') = '09:30', 'el encargado ve la agenda del equipo: ' || (r->'data'->'agenda')::text;
+  r := r4_api(jsonb_build_object('op', 'summary', 'actor', clie));
+  ASSERT NOT (r->'data' ? 'agenda') AND NOT (r->'data' ? 'tareas'), 'el cliente no ve agenda ni tareas';
+  r := r4_api(jsonb_build_object('op', 'agenda_set', 'titulo', 'x', 'fecha', '2026-12-16', 'actor', clie));
+  ASSERT r->>'ok' = 'false', 'el cliente no usa la agenda';
+  -- anular la visita devuelve la solicitud a «pendiente de agendar»; volver a agendar la recupera
+  PERFORM r4_api(jsonb_build_object('op', 'agenda_estado', 'id', cita, 'estado', 'cancelada', 'actor', com));
+  ASSERT (SELECT etapa FROM oportunidades WHERE id = opid) = 'contactado' AND (SELECT visita_at FROM oportunidades WHERE id = opid) IS NULL, 'visita anulada';
+  PERFORM r4_api(jsonb_build_object('op', 'agenda_set', 'titulo', 'Visita · Grietas en vigas', 'tipo', 'visita', 'fecha', '2026-12-17', 'hora', '12:00', 'oportunidad_id', opid, 'actor', com));
+  ASSERT (SELECT etapa FROM oportunidades WHERE id = opid) = 'visita', 'visita reagendada';
+  -- presupuesto ligado a la solicitud
+  r := r4_api(jsonb_build_object('op', 'presupuesto_set', 'titulo', 'Reparación de vigas (prueba v1.9)', 'cliente_id', cli, 'oportunidad_id', opid, 'gg_pct', '0', 'bi_pct', '0', 'actor', com,
+        'capitulos', jsonb_build_array(jsonb_build_object('numero', '1', 'titulo', 'REPARACIÓN', 'lineas', jsonb_build_array(
+          jsonb_build_object('descripcion', 'Reparación de viga', 'unidad', 'ml', 'cantidad', '10', 'precio', '100', 'material_pct', '40', 'jornadas_ud', '0.5'))))));
+  ASSERT r->>'ok' = 'true', 'presupuesto de la solicitud: ' || r::text; pid2 := (r->>'id')::bigint;
+  ASSERT (SELECT etapa FROM oportunidades WHERE id = opid) = 'presupuesto', 'la solicitud pasa a presupuesto';
+  SELECT e INTO o FROM jsonb_array_elements(r4_api(jsonb_build_object('op', 'summary', 'actor', com))->'data'->'oportunidades') e WHERE e->>'id' = opid::text;
+  ASSERT o->>'pres_estado' = 'borrador' AND (o->>'pres_id')::bigint = pid2 AND o ? 'visita_at' AND o->>'obra_id' IS NULL, 'summary con el recorrido: ' || o::text;
+  PERFORM r4_api(jsonb_build_object('op', 'presupuesto_estado', 'id', pid2, 'estado', 'rechazado', 'actor', com));
+  ASSERT (SELECT etapa FROM oportunidades WHERE id = opid) = 'perdido' AND (SELECT motivo_perdida FROM oportunidades WHERE id = opid) LIKE 'Presupuesto % no aceptado', 'presupuesto no aceptado → solicitud perdida';
+  PERFORM r4_api(jsonb_build_object('op', 'presupuesto_estado', 'id', pid2, 'estado', 'enviado', 'actor', com));
+  ASSERT (SELECT etapa FROM oportunidades WHERE id = opid) = 'presupuesto' AND (SELECT motivo_perdida FROM oportunidades WHERE id = opid) IS NULL, 'reabierto al volver a emitir';
+  r := r4_api(jsonb_build_object('op', 'presupuesto_estado', 'id', pid2, 'estado', 'aceptado', 'actor', dir));
+  ASSERT r->>'ok' = 'true' AND (SELECT etapa FROM oportunidades WHERE id = opid) = 'aceptado', 'aceptado: ' || r::text;
+  aid := (r->>'obra_id')::bigint;
+  SELECT e INTO o FROM jsonb_array_elements(r4_obras_json(true)) e WHERE e->>'id' = aid::text;
+  ASSERT o->>'estado' = 'planificada' AND o->>'fecha_inicio' IS NULL AND (o->>'importe')::numeric = 1000, 'obra pendiente de inicio y sin planificar: ' || o::text;
+  ASSERT (SELECT (e->>'obra_id')::bigint FROM jsonb_array_elements(r4_api(jsonb_build_object('op', 'summary', 'actor', com))->'data'->'oportunidades') e WHERE e->>'id' = opid::text) = aid, 'la solicitud enlaza con su obra';
+  -- no se acepta una solicitud: motivo y aviso; se puede reabrir
+  INSERT INTO oportunidades (cliente_id, titulo, etapa) VALUES (cli, 'Obra en la península (prueba)', 'nuevo') RETURNING id INTO n;
+  r := r4_api(jsonb_build_object('op', 'solicitud_estado', 'id', n, 'accion', 'rechazar', 'motivo', 'Fuera de Mallorca', 'aviso', 'correo', 'actor', dir));
+  ASSERT r->>'ok' = 'true' AND (SELECT etapa || '|' || motivo_perdida || '|' || rechazo_aviso FROM oportunidades WHERE id = n) = 'perdido|Fuera de Mallorca|correo', 'no se acepta';
+  r := r4_api(jsonb_build_object('op', 'solicitud_estado', 'id', n, 'accion', 'reabrir', 'actor', dir));
+  ASSERT (SELECT etapa FROM oportunidades WHERE id = n) = 'nuevo' AND (SELECT rechazo_aviso FROM oportunidades WHERE id = n) IS NULL, 'reabrir';
+  r := r4_api(jsonb_build_object('op', 'solicitud_estado', 'id', opid, 'accion', 'rechazar', 'actor', dir));
+  ASSERT r->>'ok' = 'false', 'no se rechaza una solicitud con presupuesto aceptado';
+
+  -- ampliación: R4-…-A1 ligada al original; al aceptarla suma una extensión a la obra (no abre otra)
+  r := r4_api(jsonb_build_object('op', 'presupuesto_set', 'titulo', 'Ampliación: apeo adicional', 'ampliacion_de', pid2, 'gg_pct', '0', 'bi_pct', '0', 'actor', com,
+        'capitulos', jsonb_build_array(jsonb_build_object('numero', '1', 'titulo', 'AMPLIACIÓN', 'lineas', jsonb_build_array(
+          jsonb_build_object('descripcion', 'Apeo adicional', 'unidad', 'ud', 'cantidad', '2', 'precio', '150', 'material_pct', '50', 'jornadas_ud', '1'))))));
+  ASSERT r->>'ok' = 'true' AND r->>'codigo' = (SELECT codigo FROM presupuestos WHERE id = pid2) || '-A1', 'ampliación A1: ' || r::text;
+  n := (r->>'id')::int;
+  ASSERT (SELECT cliente_id FROM presupuestos WHERE id = n) = cli AND (SELECT oportunidad_id FROM presupuestos WHERE id = n) IS NULL, 'hereda el cliente y no toca la solicitud';
+  ASSERT r4_siguiente_serie() !~ '-A', 'la serie no cuenta las ampliaciones';
+  r := r4_api(jsonb_build_object('op', 'presupuesto_estado', 'id', n, 'estado', 'aceptado', 'actor', dir));
+  ASSERT r->>'ok' = 'true' AND (r->>'ampliacion')::boolean AND (r->>'obra_id')::bigint = aid AND (r->>'linea')::int = 1, 'ampliación aceptada: ' || r::text;
+  SELECT e INTO o FROM jsonb_array_elements(r4_obras_json(true)) e WHERE e->>'id' = aid::text;
+  ASSERT (o->>'importe')::numeric = 1300 AND (o->>'jornadas_presupuesto')::numeric = 7 AND jsonb_array_length(o->'lineas') = 2 AND o->'lineas'->1->>'motivo' LIKE 'Ampliación %-A1 · %', 'la obra suma la ampliación: ' || o::text;
+  ASSERT (SELECT count(*) FROM obras WHERE presupuesto_id = n) = 0, 'no abre otra obra';
+  r := r4_api(jsonb_build_object('op', 'presupuesto_set', 'titulo', 'Segunda', 'ampliacion_de', pid2, 'actor', com, 'capitulos', '[]'::jsonb));
+  ASSERT r->>'codigo' LIKE '%-A2', 'segunda ampliación A2';
+  r := r4_api(jsonb_build_object('op', 'presupuesto_set', 'titulo', 'Ampliación de ampliación', 'ampliacion_de', n, 'actor', com));
+  ASSERT r->>'ok' = 'false', 'no se amplía una ampliación';
+
+  -- tareas por obra
+  r := r4_api(jsonb_build_object('op', 'tarea_set', 'obra_id', aid, 'texto', 'Llevar dos borriquetas', 'fecha_limite', '2026-12-18', 'asignado', 'Joan', 'actor', enc));
+  ASSERT r->>'ok' = 'true', 'tarea: ' || r::text; tid := (r->>'id')::bigint;
+  r := r4_api(jsonb_build_object('op', 'tarea_set', 'obra_id', aid, 'texto', 'No debería', 'actor', com));
+  ASSERT r->>'forbidden' = 'true', 'el comercial no apunta tareas de obra';
+  ASSERT (SELECT (e->>'tareas_pendientes')::int FROM jsonb_array_elements(r4_obras_json(false)) e WHERE e->>'id' = aid::text) = 1, 'la obra cuenta sus tareas pendientes';
+  PERFORM r4_api(jsonb_build_object('op', 'tarea_estado', 'id', tid, 'estado', 'hecha', 'actor', enc));
+  ASSERT (SELECT estado || '|' || hecha_por FROM obra_tareas WHERE id = tid) = 'hecha|encargado@r4.test', 'tarea hecha';
+  ASSERT (SELECT (e->>'tareas_pendientes')::int FROM jsonb_array_elements(r4_obras_json(false)) e WHERE e->>'id' = aid::text) = 0, 'ya no cuenta';
+
+  -- ATLAS equipo (WhatsApp): solo personas del equipo con su teléfono; agenda y tareas
+  r := r4_api(jsonb_build_object('op', 'usuario_set', 'email', 'encargado@r4.test', 'telefono', '+34 600 11 22 33', 'actor', dir));
+  ASSERT r->>'ok' = 'true' AND (SELECT telefono FROM usuarios WHERE email = 'encargado@r4.test') = '+34600112233', 'teléfono del equipo: ' || r::text;
+  ASSERT (r4_atlas('{"op":"contexto","telefono":"34699999999"}'::jsonb)->>'equipo')::boolean = false, 'un número desconocido no es del equipo';
+  r := r4_atlas('{"op":"contexto","telefono":"34600112233@s.whatsapp.net"}'::jsonb);
+  ASSERT (r->>'equipo')::boolean AND r->'usuario'->>'email' = 'encargado@r4.test' AND r ? 'hoy' AND jsonb_array_length(r->'obras') >= 1, 'contexto: ' || r::text;
+  r := r4_atlas('{"telefono":"600112233","accion":{"tipo":"cita_crear","titulo":"Visita con el arquitecto","fecha":"2026-12-22","hora":"9:30","lugar":"Son Ferriol"}}'::jsonb);
+  ASSERT r->>'accion' = 'cita_crear' AND r->>'respuesta' LIKE '✅ Apuntado en tu agenda%mar 22 dic · 09:30%', 'cita por WhatsApp: ' || r::text;
+  ASSERT (SELECT origen || '|' || usuario_email || '|' || to_char(inicio AT TIME ZONE 'Europe/Madrid', 'HH24:MI') FROM agenda WHERE id = (r->>'id')::bigint) = 'whatsapp|encargado@r4.test|09:30', 'queda en la plataforma';
+  r := r4_atlas('{"telefono":"600112233","accion":{"tipo":"cita_crear","titulo":"Para otro","fecha":"2026-12-22","hora":"10:00","para":"comercial@r4.test"}}'::jsonb);
+  ASSERT r->>'respuesta' LIKE 'Solo Dirección y secretaría%', 'el encargado no apunta a otros por WhatsApp';
+  r := r4_atlas('{"telefono":"600112233","accion":{"tipo":"agenda_consultar","fecha":"2026-12-22"}}'::jsonb);
+  ASSERT (r->>'citas')::int = 1 AND r->>'respuesta' LIKE '%Agenda · mar 22 dic%09:30 · Visita con el arquitecto — Son Ferriol%' AND jsonb_array_length(r->'imagen'->'filas') = 1, 'agenda del día: ' || r::text;
+  r := r4_atlas('{"telefono":"600112233","accion":{"tipo":"agenda_consultar","fecha":"2026-12-15","dias":7,"de":"todos"}}'::jsonb);
+  ASSERT (r->>'citas')::int >= 2 AND (r->'imagen'->>'varios_dias')::boolean, 'agenda de la semana de todo el equipo: ' || r::text;
+  r := r4_atlas('{"telefono":"600112233","accion":{"tipo":"cita_cancelar","fecha":"2026-12-22","hora":"09:30"}}'::jsonb);
+  ASSERT r->>'respuesta' LIKE '🗑 Anulada%' AND NOT EXISTS (SELECT 1 FROM agenda WHERE usuario_email = 'encargado@r4.test' AND estado = 'activa' AND origen = 'whatsapp'), 'anular por WhatsApp: ' || r::text;
+  r := r4_atlas(jsonb_build_object('telefono', '600112233', 'accion', jsonb_build_object('tipo', 'tarea_crear', 'obra', (SELECT codigo FROM obras WHERE id = aid), 'texto', 'Avisar al pintor', 'fecha', '2026-12-20')));
+  ASSERT r->>'respuesta' LIKE '✅ Tarea apuntada · obra %Avisar al pintor — para el dom 20 dic', 'tarea por WhatsApp: ' || r::text;
+  r := r4_atlas('{"telefono":"600112233","accion":{"tipo":"tarea_crear","obra":"vigas (prueba v1.9)","texto":"Apuntalar debajo"}}'::jsonb);
+  ASSERT r->>'accion' = 'tarea_crear', 'obra por su nombre: ' || r::text;
+  r := r4_atlas('{"telefono":"600112233","accion":{"tipo":"tarea_crear","obra":"no existe","texto":"x"}}'::jsonb);
+  ASSERT r->>'respuesta' LIKE 'No encuentro la obra%Obras abiertas:%', 'obra desconocida: ' || r::text;
+  r := r4_atlas(jsonb_build_object('telefono', '600112233', 'accion', jsonb_build_object('tipo', 'tareas_consultar', 'obra', (SELECT codigo FROM obras WHERE id = aid))));
+  ASSERT (r->>'tareas')::int = 2 AND r->>'respuesta' LIKE '%1. Avisar al pintor%2. Apuntalar debajo%', 'tareas de la obra: ' || r::text;
+  r := r4_atlas(jsonb_build_object('telefono', '600112233', 'accion', jsonb_build_object('tipo', 'tarea_hecha', 'obra', (SELECT codigo FROM obras WHERE id = aid), 'numero', '2')));
+  ASSERT r->>'respuesta' LIKE '✔ Hecha%Apuntalar debajo' AND (SELECT count(*) FROM obra_tareas WHERE obra_id = aid AND estado = 'pendiente') = 1, 'hecha la 2: ' || r::text;
+  r := r4_atlas('{"telefono":"600112233","accion":{"tipo":"otra_cosa"}}'::jsonb);
+  ASSERT r->>'accion' = 'ayuda' AND r->>'respuesta' LIKE 'Soy ATLAS%', 'ayuda';
+  r := r4_atlas('{"telefono":"600112233","accion":{"tipo":"cita_crear","titulo":"Fecha rara","fecha":"2026-02-31","hora":"25:99"}}'::jsonb);
+  ASSERT r->>'respuesta' LIKE 'No he podido apuntarlo%', 'fecha imposible no rompe: ' || r::text;
+  -- ===== Reparos del Verifier (13 dic) =====
+  -- solo quien lleva las solicitudes liga una cita a una solicitud; una solicitud cerrada no se mueve por una cita
+  INSERT INTO oportunidades (cliente_id, titulo, etapa) VALUES (cli, 'Solicitud del verifier', 'nuevo') RETURNING id INTO opid;
+  r := r4_api(jsonb_build_object('op', 'agenda_set', 'titulo', 'Visita colada', 'tipo', 'visita', 'fecha', '2026-12-21', 'hora', '10:00', 'oportunidad_id', opid, 'actor', enc));
+  ASSERT r->>'forbidden' = 'true' AND (SELECT etapa FROM oportunidades WHERE id = opid) = 'nuevo', 'el encargado no mueve solicitudes con una cita: ' || r::text;
+  r := r4_api(jsonb_build_object('op', 'agenda_set', 'titulo', 'Visita', 'tipo', 'visita', 'fecha', '2026-12-21', 'hora', '10:00', 'oportunidad_id', opid, 'usuario_email', 'encargado@r4.test', 'actor', sec));
+  ASSERT r->>'ok' = 'true' AND (SELECT etapa FROM oportunidades WHERE id = opid) = 'visita', 'secretaría agenda la visita en la agenda del encargado: ' || r::text; cita := (r->>'id')::bigint;
+  r := r4_api(jsonb_build_object('op', 'agenda_set', 'id', cita, 'fecha', '2026-12-22', 'hora', '11:00', 'actor', enc));
+  ASSERT r->>'ok' = 'true' AND (SELECT to_char(visita_at AT TIME ZONE 'Europe/Madrid', 'DD HH24:MI') FROM oportunidades WHERE id = opid) = '22 11:00', 'el dueño de la cita cambia la hora y la solicitud lo sigue: ' || r::text;
+  r := r4_api(jsonb_build_object('op', 'agenda_estado', 'id', cita, 'estado', 'cancelada', 'actor', enc));
+  ASSERT (SELECT etapa || '|' || coalesce(visita_at::text, '-') FROM oportunidades WHERE id = opid) = 'contactado|-', 'visita anulada';
+  r := r4_api(jsonb_build_object('op', 'agenda_estado', 'id', cita, 'estado', 'activa', 'actor', enc));
+  ASSERT (SELECT etapa FROM oportunidades WHERE id = opid) = 'visita' AND (SELECT visita_at IS NOT NULL FROM oportunidades WHERE id = opid), 'recuperar la visita anulada devuelve la solicitud a «visita»';
+  -- reabrir una solicitud no aceptada: vuelve al punto en el que estaba (con visita viva → visita; con presupuesto vivo → presupuesto)
+  r := r4_api(jsonb_build_object('op', 'solicitud_estado', 'id', opid, 'accion', 'rechazar', 'motivo', 'Sin capacidad', 'actor', sec));
+  r := r4_api(jsonb_build_object('op', 'agenda_set', 'id', cita, 'fecha', '2026-12-23', 'hora', '09:00', 'actor', sec));
+  ASSERT (SELECT etapa FROM oportunidades WHERE id = opid) = 'perdido', 'una solicitud no aceptada no se mueve al cambiar su cita';
+  r := r4_api(jsonb_build_object('op', 'solicitud_estado', 'id', opid, 'accion', 'reabrir', 'actor', sec));
+  ASSERT (SELECT etapa FROM oportunidades WHERE id = opid) = 'visita', 'reabrir con visita viva → visita: ' || r::text;
+  r := r4_api(jsonb_build_object('op', 'presupuesto_set', 'titulo', 'Presupuesto del verifier', 'oportunidad_id', opid, 'lineas', jsonb_build_array(jsonb_build_object('descripcion', 'Partida', 'cantidad', 1, 'precio', 100)), 'actor', dir));
+  r := r4_api(jsonb_build_object('op', 'solicitud_estado', 'id', opid, 'accion', 'rechazar', 'actor', sec));
+  r := r4_api(jsonb_build_object('op', 'solicitud_estado', 'id', opid, 'accion', 'reabrir', 'actor', sec));
+  ASSERT (SELECT etapa FROM oportunidades WHERE id = opid) = 'presupuesto', 'reabrir con presupuesto vivo → presupuesto';
+  -- una ampliación sin importe no se acepta (no añade una extensión de 0 € a la obra)
+  SELECT id INTO pid FROM presupuestos WHERE estado = 'aceptado' AND obra_id IS NOT NULL AND ampliacion_de IS NULL ORDER BY id DESC LIMIT 1;
+  r := r4_api(jsonb_build_object('op', 'presupuesto_set', 'titulo', 'Ampliación vacía', 'ampliacion_de', pid, 'actor', dir));
+  n := (SELECT count(*) FROM obra_presupuestos WHERE obra_id = (SELECT obra_id FROM presupuestos WHERE id = pid));
+  r := r4_api(jsonb_build_object('op', 'presupuesto_estado', 'id', (r->>'id')::bigint, 'estado', 'aceptado', 'actor', dir));
+  ASSERT r->>'ok' = 'false' AND r->>'error' LIKE '%no tiene importe%' AND n = (SELECT count(*) FROM obra_presupuestos WHERE obra_id = (SELECT obra_id FROM presupuestos WHERE id = pid)), 'ampliación de 0 €: ' || r::text;
+  -- teléfonos de ATLAS: número completo (9 cifras = España), sin repetir entre personas
+  ASSERT r4_tel_norm('+34 600 11 22 33') = '34600112233' AND r4_tel_norm('600112233') = '34600112233' AND r4_tel_norm('0034600112233') = '34600112233' AND r4_tel_norm('+44 7700 900123') = '447700900123', 'r4_tel_norm';
+  ASSERT (r4_atlas('{"op":"contexto","telefono":"34600112233"}'::jsonb)->>'equipo')::boolean AND (r4_atlas('{"op":"contexto","telefono":"+34 600 112 233"}'::jsonb)->>'equipo')::boolean, 'con y sin prefijo es la misma persona';
+  ASSERT NOT (r4_atlas('{"op":"contexto","telefono":"447700600112233"}'::jsonb)->>'equipo')::boolean AND NOT (r4_atlas('{"op":"contexto","telefono":"44600112233"}'::jsonb)->>'equipo')::boolean, 'otro número que acaba igual no es del equipo';
+  r := r4_api(jsonb_build_object('op', 'usuario_set', 'email', 'comercial@r4.test', 'telefono', '+34 600 112 233', 'actor', dir));
+  ASSERT r->>'ok' = 'false' AND r->>'error' LIKE '%ya es el de%' AND (SELECT telefono FROM usuarios WHERE email = 'comercial@r4.test') IS DISTINCT FROM '+34600112233', 'teléfono repetido: ' || r::text;
+  r := r4_api(jsonb_build_object('op', 'usuario_set', 'email', 'comercial@r4.test', 'telefono', '12345', 'actor', dir));
+  ASSERT r->>'ok' = 'false' AND r->>'error' LIKE '%no válido%', 'teléfono corto: ' || r::text;
+  -- lo personal de otra persona se ve como «ocupado» (en la plataforma y por WhatsApp), salvo Dirección y secretaría
+  r := r4_api(jsonb_build_object('op', 'agenda_set', 'titulo', 'Médico (traumatólogo)', 'tipo', 'personal', 'fecha', '2026-12-28', 'hora', '12:00', 'lugar', 'Clínica', 'notas', 'privado', 'actor', sec));
+  SELECT e INTO o FROM jsonb_array_elements(r4_api(jsonb_build_object('op', 'summary', 'actor', enc))->'data'->'agenda') e WHERE e->>'tipo' = 'personal' AND e->>'usuario_email' = 'sonia@r4.test';
+  ASSERT o->>'titulo' = 'Ocupado (personal)' AND o->>'notas' IS NULL AND o->>'lugar' IS NULL AND o->>'hora' = '12:00', 'el encargado ve «ocupado»: ' || o::text;
+  SELECT e INTO o FROM jsonb_array_elements(r4_api(jsonb_build_object('op', 'summary', 'actor', sec))->'data'->'agenda') e WHERE e->>'tipo' = 'personal' AND e->>'usuario_email' = 'sonia@r4.test';
+  ASSERT o->>'titulo' = 'Médico (traumatólogo)' AND o->>'notas' = 'privado', 'su dueña lo ve entero';
+  r := r4_atlas('{"telefono":"600112233","accion":{"tipo":"agenda_consultar","fecha":"2026-12-28","de":"todos"}}'::jsonb);
+  ASSERT r->>'respuesta' LIKE '%12:00 · Ocupado (personal)%' AND r->>'respuesta' NOT LIKE '%traumat%' AND r->>'respuesta' NOT LIKE '%Clínica%' AND r->'imagen'->'filas'->0->>'texto' = 'Ocupado (personal)', 'por WhatsApp tampoco: ' || r::text;
+  RAISE NOTICE 'Puesta en marcha v1.9: OK';
+END $t$;
 ROLLBACK;

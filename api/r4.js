@@ -14,10 +14,10 @@ const ETAPAS = new Set(['nuevo', 'contactado', 'visita', 'presupuesto', 'aceptad
 const CONFIG_KEYS = new Set(['evolution_url', 'evolution_instancia', 'wa_destino_direccion', 'wa_campos', 'eco_activo', 'gmail_cuenta', 'plataforma_url',
   'objetivo_beneficio', 'umbral_ci', 'coste_jornada_oficial', 'coste_jornada_peon', 'dias_nomina', 'correo_materiales', 'ventas_anuales_ref',
   'presupuesto_ultimo', 'presupuesto_iva', 'presupuesto_gg', 'presupuesto_bi', 'presupuesto_validez', 'presupuesto_condiciones',
-  'empresa_nombre', 'empresa_cif', 'empresa_direccion', 'empresa_telefonos', 'empresa_email', 'empresa_web']);
+  'empresa_nombre', 'empresa_cif', 'empresa_direccion', 'empresa_telefonos', 'empresa_email', 'empresa_web', 'solicitud_rechazo_texto']);
 const CONFIG_NUM = new Set(['objetivo_beneficio', 'umbral_ci', 'coste_jornada_oficial', 'coste_jornada_peon', 'dias_nomina',
   'presupuesto_iva', 'presupuesto_gg', 'presupuesto_bi', 'presupuesto_validez']);
-const CONFIG_LARGA = new Set(['presupuesto_condiciones']);
+const CONFIG_LARGA = new Set(['presupuesto_condiciones', 'solicitud_rechazo_texto']);
 const EXTR_KEYS = new Set(['nombre', 'empresa', 'email', 'telefono', 'servicio', 'urgencia', 'solicita', 'tipo_cliente', 'direccion_obra', 'municipio', 'titulo', 'resumen']);
 
 const pick = (obj, keys, max = 1000) => Object.fromEntries(Object.entries(obj && typeof obj === 'object' ? obj : {})
@@ -71,7 +71,12 @@ export function buildPayload(input) {
     if (input.cliente_id !== undefined && input.cliente_id !== null && input.cliente_id !== '') {
       const c = Number(input.cliente_id); if (!Number.isInteger(c) || c <= 0) return { error: 'cliente no válido' }; p.cliente_id = c;
     }
-    if (!p.rol && !p.estado) return { error: 'nada que cambiar' };
+    if (input.telefono !== undefined) {   // WhatsApp de la persona (ATLAS equipo): vacío lo quita
+      const t = String(input.telefono || '').replace(/[\s().-]/g, '');
+      if (t && !/^\+?\d{9,15}$/.test(t)) return { error: 'teléfono no válido (9 a 15 cifras, con prefijo si no es de España)' };
+      p.telefono = t;
+    }
+    if (!p.rol && !p.estado && p.telefono === undefined) return { error: 'nada que cambiar' };
   }
   return { payload: p };
 }

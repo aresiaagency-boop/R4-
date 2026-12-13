@@ -12,7 +12,9 @@ Especificación: [`docs/PROPUESTA.md`](docs/PROPUESTA.md).
 
 Sin sesión, la plataforma funciona en **modo demostración** con datos de ejemplo.
 
-**Guía de implantación (v1.3):** botón flotante **Guía ON/OFF** que acompaña paso a paso (20 pasos en 5 fases, de cero a piloto automático), ilumina en pantalla cada elemento que hay que tocar, comprueba sola los pasos con los datos reales y calcula fechas, horas de carga, coste de IA y ahorro (sección 12 · Implantación).
+**Puesta en marcha (v1.9):** solicitudes de la entrada a la obra en Mission Control (se acepta / no, agendar visita, presupuesto pendiente o emitido, aceptado → obra pendiente de inicio), **agenda del equipo y tareas por obra** en 01 · Mi jornada y por WhatsApp con ATLAS (texto o audio; la agenda también como imagen), obras por **subcontrata** (violeta), fin por contrato, **parar / reanudar**, planning con barras que se estiran con el ratón o el dedo, presupuesto **duplicado con vuelta atrás**, versión **para subcontrata** (−20/−25/−30 %) y **ampliaciones** (`R4-26085-A1`). Orden para cargar los datos reales: [`docs/PUESTA_EN_MARCHA.md`](docs/PUESTA_EN_MARCHA.md).
+
+**Guía de implantación (v1.3):** botón flotante **Guía ON/OFF** que acompaña paso a paso (38 pasos en 5 fases, de cero a piloto automático), ilumina en pantalla cada elemento que hay que tocar, comprueba sola los pasos con los datos reales y calcula fechas, horas de carga, coste de IA y ahorro (sección 12 · Implantación).
 
 **Interfaz Holocontrol (v1.2):** portal «Elige tu acceso» como Ágora Hispana, paneles de cristal con filo de plasma, CRM táctil en orden Apple (Contactos → ficha con acciones rápidas, Embudo arrastrable con el dedo, Inmuebles con alerta IEE), Mission Control simétrico con las conexiones en tiempo real, punto de información, Atrás y Salir en cada pantalla.
 

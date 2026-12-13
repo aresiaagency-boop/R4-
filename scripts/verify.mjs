@@ -131,6 +131,166 @@ check('demo móvil: sin desplazamiento horizontal en el editor', await page.eval
 await page.waitForTimeout(650); await page.screenshot({ path: `${OUT}/demo-presupuesto-movil.png`, fullPage: true });
 await page.setViewportSize({ width: 1440, height: 900 });
 
+// v1.9 · demostración: solicitudes de la entrada a la obra, agenda, tareas, planning por ejecutor, duplicar, subcontrata y ampliaciones
+{
+  const ir = async (h) => { await page.goto(`${URL0}/#${h}`, { waitUntil: 'networkidle' }); await page.waitForTimeout(350); };
+  const toast = async () => (await page.textContent('#toast')).trim();
+  const foto = async (n, full = true) => { await page.waitForTimeout(700); await page.screenshot({ path: `${OUT}/${n}.png`, fullPage: full }); };
+  const txt = async (sel) => (await page.textContent(sel)).replace(/\s+/g, ' ').trim();
+  await page.goto(`${URL0}/#mission-control`, { waitUntil: 'networkidle' }); await page.reload({ waitUntil: 'networkidle' });   // demostración limpia (datos de ejemplo recién cargados, rol Dirección)
+  if (await page.isVisible('#portal')) await page.click('#portal-demo');
+  await ir('mission-control');
+  check('v1.9 demo: visión de obras (solicitudes · aceptadas · pendientes de inicio · en curso)', (await page.locator('.mc-vision .kpi').count()) === 4 && /Pendientes de inicio/i.test(await txt('.mc-vision')) && /sin planificar/.test(await txt('.mc-vision')));
+  check('v1.9 demo: cada solicitud trae contacto (teléfono, WhatsApp o correo), qué pide y su recorrido', (await page.locator('.sol').count()) >= 4
+    && (await page.locator('#sol-1 a[href^="tel:"]').count()) === 1 && (await page.locator('#sol-1 a[href^="https://wa.me/34600000101"]').count()) === 1 && (await page.locator('#sol-1 a[href^="mailto:"]').count()) === 1
+    && (await page.locator('#sol-1 .sol-pasos li').count()) === 5 && /Grietas en dos vigas/.test(await txt('#sol-1 .sol-que')));
+  check('v1.9 demo: obras pendientes de inicio, planificadas o sin planificar', /Sin planificar/.test(await txt('#mc-pend')) && /Planificada · empieza/.test(await txt('#mc-pend')) && (await page.locator('#mc-pend a[href="#planning"]').count()) >= 1);
+  await page.click('#sol-1 [data-sol="aceptar"]'); await page.waitForTimeout(250);
+  check('v1.9 demo: «Se acepta» → queda pendiente de agendar la visita', /Aceptada/.test(await txt('#sol-1 .sol-estado')) && /Visita por agendar/.test(await txt('#sol-1 .sol-estado')));
+  await page.click('#sol-1 [data-sol="visita"]'); await page.waitForSelector('#ag-modal:not([hidden])');
+  check('v1.9 demo: «Agendar visita» abre la cita ya rellena (qué, dónde, tipo visita)', (await page.inputValue('#ag-titulo')) === 'Visita · Grietas en vigas del garaje' && (await page.inputValue('#ag-form [name=lugar]')) !== '' && (await page.$eval('#ag-form [name=tipo]:checked', (e) => e.value)) === 'visita');
+  await foto('demo-v19-agendar-visita', false);
+  await page.click('#ag-form button[type=submit]'); await page.waitForTimeout(350);
+  check('v1.9 demo: visita guardada → «Visita agendada» en la tarjeta', /Visita agendada/.test(await txt('#sol-1 .sol-estado')), await toast());
+  await page.click('#sol-1 [data-sol="presupuestar"]'); await page.waitForSelector('#pp-titulo');
+  check('v1.9 demo: «Presupuestar» abre un presupuesto nuevo ligado a la solicitud', (await page.inputValue('#pp-titulo')) === 'Grietas en vigas del garaje' && /Solicitud/.test(await txt('.pp-liga')) && /presupuestos$/.test(page.url()));
+  await page.click('.pp-acciones [data-p-guardar]'); await page.waitForTimeout(500);
+  await ir('mission-control');
+  check('v1.9 demo: presupuesto en borrador → «pendiente de emitir»', /pendiente de emitir/.test(await txt('#sol-1 .sol-estado')));
+  await page.click('#sol-1 [data-sol="emitido"]'); await page.waitForTimeout(250);
+  check('v1.9 demo: presupuesto emitido → espera respuesta (Aceptado / No aceptado)', /emitido/.test(await txt('#sol-1 .sol-estado')) && (await page.locator('#sol-1 [data-sol="pres-ok"]').count()) === 1 && (await page.locator('#sol-1 [data-sol="pres-no"]').count()) === 1);
+  await foto('demo-v19-solicitudes');
+  await page.click('#sol-1 [data-sol="pres-ok"]'); await page.waitForTimeout(150);
+  check('v1.9 demo: aceptar pide confirmación (dos toques)', /Abre la obra/.test(await txt('#sol-1 [data-sol="pres-ok"]')));
+  await page.click('#sol-1 [data-sol="pres-ok"]'); await page.waitForTimeout(350);
+  check('v1.9 demo: aceptado → la obra aparece sola en «Obras pendientes de inicio» (sin planificar)', (await page.locator('#sol-1').count()) === 0 && /Grietas en vigas del garaje/.test(await txt('#mc-pend')), await toast());
+  await page.click('#sol-2 [data-sol="rechazar"]'); await page.waitForSelector('#sol-2 .sol-rech');
+  const wa = await page.getAttribute('#sol-2 a[data-sol-aviso="whatsapp"]', 'href');
+  check('v1.9 demo: «No se acepta» prepara el aviso al cliente (plantilla con su nombre y su solicitud)', /^https:\/\/wa\.me\/34600000202\?text=/.test(wa) && /Miquel/.test(decodeURIComponent(wa)) && /Humedad por capilaridad/.test(decodeURIComponent(wa)));
+  await page.fill('#sol-2 [data-sol-msg]', 'Mensaje cambiado a mano'); 
+  check('v1.9 demo: el mensaje editado viaja en el enlace', /Mensaje%20cambiado%20a%20mano/.test(await page.getAttribute('#sol-2 a[data-sol-aviso="whatsapp"]', 'href')));
+  await page.fill('#sol-2 [name=motivo]', 'Fuera de Mallorca'); await page.click('#sol-2 button[data-sol-aviso="ninguno"]'); await page.waitForTimeout(250);
+  await page.click('[data-sol="perdidas"]'); await page.waitForTimeout(150);
+  check('v1.9 demo: la solicitud no aceptada queda registrada con su motivo y se puede reabrir', /Humedad por capilaridad.*Fuera de Mallorca/.test(await txt('.sol-perd')) && (await page.locator('.sol-perd [data-sol="reabrir"]').count()) >= 1);
+
+  // Agenda del equipo y tareas por obra (01 · Mi jornada)
+  await ir('mi-jornada'); await page.click('[data-j-tab="agenda"]'); await page.waitForSelector('.ag-grid');
+  const nEv = await page.locator('.ag-sem .ag-ev').count();
+  check('v1.9 demo: agenda semanal (7 días, citas con su hora y de quién son)', (await page.locator('.ag-hd').count()) === 7 && nEv >= 8 && (await page.locator('.ag-hd.hoy').count()) === 1 && (await page.locator('.ag-chip').count()) >= 5, `${nEv} citas`);
+  await foto('demo-v19-agenda');
+  await page.click('.ag-chip[data-ag-quien="jordi.tecnico@r4.example"]'); await page.waitForTimeout(200);
+  const nJordi = await page.locator('.ag-sem .ag-ev').count();
+  check('v1.9 demo: filtro por persona (la oficina ve la agenda de cada uno)', nJordi >= 1 && nJordi < nEv, `${nJordi} de ${nEv}`);
+  await page.click('.ag-chip[data-ag-quien="todos"]'); await page.waitForTimeout(150);
+  const col = page.locator('.ag-col').nth(2), caja = await col.boundingBox();
+  await col.click({ position: { x: caja.width / 2, y: 46 * 7 + 30 } }); await page.waitForSelector('#ag-modal:not([hidden])');   // hueco de las 15:30
+  check('v1.9 demo: tocar un hueco propone ese día y esa hora', (await page.inputValue('#ag-form [name=hora]')) === '15:30', await page.inputValue('#ag-form [name=hora]'));
+  await page.fill('#ag-titulo', 'Comida con el aparejador'); await page.selectOption('#ag-form [name=usuario_email]', 'joan.encargado@r4.example');
+  await page.click('#ag-form button[type=submit]'); await page.waitForTimeout(350);
+  check('v1.9 demo: Dirección apunta una cita en la agenda de otra persona', (await page.locator('.ag-sem .ag-ev').count()) === nEv + 1 && /Comida con el aparejador/.test(await txt('.ag-sem')), await toast());
+  await page.click('.ag-ev:has-text("Comida con el aparejador")'); await page.waitForSelector('#ag-modal:not([hidden])');
+  check('v1.9 demo: al abrir una cita el foco entra en la ventana', await page.evaluate(() => document.getElementById('ag-modal').contains(document.activeElement)));
+  await page.keyboard.press('Escape'); await page.waitForTimeout(150);
+  check('v1.9 demo: Escape cierra la cita y el foco vuelve a ella', await page.isHidden('#ag-modal') && await page.evaluate(() => /Comida con el aparejador/.test(document.activeElement.textContent)));
+  await page.click('.ag-ev:has-text("Comida con el aparejador")'); await page.waitForSelector('#ag-modal:not([hidden])');
+  await page.click('[data-ag-estado="cancelada"]'); await page.waitForTimeout(100);
+  check('v1.9 demo: anular una cita pide confirmación', /Toca otra vez/.test(await txt('[data-ag-estado="cancelada"]')));
+  await page.click('[data-ag-estado="cancelada"]'); await page.waitForTimeout(300);
+  check('v1.9 demo: cita anulada, fuera de la semana', (await page.locator('.ag-sem .ag-ev').count()) === nEv);
+  await page.click('[data-j-tab="tareas"]'); await page.waitForSelector('.tarea-form');
+  const nT = await page.locator('.tareas-g .tarea').count();
+  await page.selectOption('.tarea-form [name=obra_id]', '2'); await page.fill('.tarea-form [name=texto]', 'Llevar dos borriquetas a la rampa'); await page.fill('.tarea-form [name=asignado]', 'Pau');
+  await page.click('.tarea-form button[type=submit]'); await page.waitForTimeout(300);
+  check('v1.9 demo: tarea nueva en su obra', (await page.locator('.tareas-g .tarea').count()) === nT + 1 && /Llevar dos borriquetas a la rampa/.test(await txt('.tareas-g:has-text("Reparación de pilares")')), await toast());
+  await page.check('.tarea:has-text("Llevar dos borriquetas a la rampa") input[type=checkbox]'); await page.waitForTimeout(300);
+  check('v1.9 demo: tarea hecha → sale de pendientes', (await page.locator('.tareas-g .tarea').count()) === nT && /2 hechas/.test(await txt('.tareas-h summary')));
+  await foto('demo-v19-tareas');
+  await page.selectOption('.tarea-form [name=obra_id]', '1'); await page.fill('.tarea-form [name=texto]', 'Largo'.repeat(40)); await page.click('.tarea-form button[type=submit]'); await page.waitForTimeout(300);
+  await page.setViewportSize({ width: 390, height: 844 }); await page.waitForTimeout(200);
+  const sobraT = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+  await ir('mission-control');
+  const sobraMC = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+  check('v1.9 demo móvil: un texto de 200 letras sin espacios no ensancha Tareas ni Mission Control', sobraT <= 1 && sobraMC <= 1, `${sobraT}px / ${sobraMC}px`);
+  await page.setViewportSize({ width: 1440, height: 900 });
+
+  // Planning: color por quién ejecuta, parar/reanudar, estirar la barra, planificar las pendientes
+  await ir('planning');
+  const fondo = (sel) => page.$eval(sel, (e) => getComputedStyle(e).backgroundImage);
+  const [fp, fs, fm] = [await fondo('.gb.est-en_curso.ej-propia'), await fondo('.gb.ej-subcontrata'), await fondo('.gb.ej-mixta')];
+  check('v1.9 demo: barras por ejecutor (R4 verde · subcontrata violeta · mixta con los dos)', /0, 255, 127/.test(fp) && /181, 140, 255/.test(fs) && !/0, 255, 127/.test(fs) && /0, 255, 127/.test(fm) && /181, 140, 255/.test(fm));
+  check('v1.9 demo: «Pendientes de planificar» con las obras aceptadas sin día', (await page.locator('.plan-sin li').count()) >= 1 && (await page.locator('.gantt-ley i.ej-subcontrata').count()) === 1);
+  await page.click('.gb[data-plan-obra="1"]'); await page.waitForSelector('#plan-det');
+  await page.click('#plan-det [data-obra-parar="1"]'); await page.fill('#parar-form [name=motivo]', 'Falta material'); await page.click('#parar-form button[type=submit]'); await page.waitForTimeout(350);
+  check('v1.9 demo: «Parar obra» desde el planning → barra naranja y motivo', /est-parada/.test(await page.getAttribute('.gb[data-plan-obra="1"]', 'class')) && /255, 181, 71/.test(await fondo('.gb[data-plan-obra="1"]')) && /Falta material/.test(await txt('#plan-det')));
+  await foto('demo-v19-planning');
+  await page.click('#plan-det [data-obra-reanudar="1"]'); await page.waitForTimeout(350);
+  check('v1.9 demo: «Reanudar obra» la devuelve a en curso', /est-en_curso/.test(await page.getAttribute('.gb[data-plan-obra="1"]', 'class')), await toast());
+  await page.click('#plan-det [data-plan-cerrar]');
+  const asa = page.locator('.gb[data-plan-obra="3"] .gz.fin'); await asa.scrollIntoViewIfNeeded(); const ab = await asa.boundingBox();
+  const antes = await txt('.gb[data-plan-obra="3"] span');
+  await page.mouse.move(ab.x + ab.width / 2, ab.y + ab.height / 2); await page.mouse.down(); await page.mouse.move(ab.x + ab.width / 2 + 72, ab.y + 6, { steps: 6 }); await page.mouse.up(); await page.waitForTimeout(400);
+  check('v1.9 demo: estirar la barra 3 días con el ratón fija el fin por contrato (◆)', /Fin de la obra 38/.test(await toast()) && /◆/.test(await txt('.gb[data-plan-obra="3"] span')) && (await txt('.gb[data-plan-obra="3"] span')) !== antes, `${antes} → ${await txt('.gb[data-plan-obra="3"] span')}`);
+  const nSin = await page.locator('.plan-sin li').count();
+  await page.fill('.plan-nueva >> nth=0 >> [name=fecha_inicio]', '2027-01-11'); await page.click('.plan-nueva >> nth=0 >> button[type=submit]'); await page.waitForTimeout(350);
+  check('v1.9 demo: planificar una obra pendiente la mete en el planning', (await page.locator('.plan-sin li').count()) === nSin - 1, await toast());
+
+  // Obras: subcontrata con su importe y su recuadro violeta
+  await ir('obras'); await page.click('[data-obra="5"]'); await page.waitForTimeout(250); await page.click('.seg [data-obra-tab="costes"]'); await page.waitForTimeout(250);
+  const esquina = await page.$eval('.kpi.sub', (e) => getComputedStyle(e, '::after').borderRightColor);
+  check('v1.9 demo: obra mixta — coste de subcontrata con esquina violeta, pactado y facturado', /181, 140, 255/.test(esquina) && /pactado/.test(await txt('.kpis-mini .kpi.sub')) && /facturado/.test(await txt('.kpis-mini .kpi.sub')) && (await page.locator('#sub-form').count()) === 1);
+  await foto('demo-v19-obra-subcontrata');
+  check('v1.9 demo: fin por contrato a mano y el calculado a la vista', /Fin por contrato/i.test(await txt('.obra-hero')) && /saldría/.test(await txt('.obra-hero')));
+
+  // Presupuestos: duplicar con vuelta atrás, versión para la subcontrata y ampliación
+  await ir('presupuestos'); await page.click('[data-p-sel="1"]'); await page.waitForTimeout(350);
+  await page.click('[data-p-dup]'); await page.waitForSelector('.pp-copia');
+  check('v1.9 demo: «Duplicar» avisa de que es una copia sin guardar y ofrece volver', /copia de R4-26084/i.test(await txt('.pp-copia')) && /Cancelar y volver a R4-26084/.test(await txt('.pp-copia [data-p-cancelar]')) && /Guardar copia/.test(await txt('.pp-copia [data-p-guardar]')));
+  await foto('demo-v19-duplicar', false);
+  await page.click('[data-p-sel="2"]'); await page.waitForSelector('.pp-pend');
+  check('v1.9 demo: al salir de la copia se pregunta por la copia (no por un nº que aún no existe)', /copia de R4-26084/.test(await txt('.pp-pend')) && /No guardar la copia/.test(await txt('.pp-pend')));
+  await page.click('[data-p-seguir]'); await page.click('.pp-copia [data-p-cancelar]'); await page.waitForTimeout(450);
+  check('v1.9 demo: «Cancelar y volver» devuelve al original sin crear nada', (await txt('.pp-b-serie')) === 'R4-26084' && (await page.locator('.pp-copia').count()) === 0 && (await page.locator('#p-lista .pp-row').count()) === 4, `${await page.locator('#p-lista .pp-row').count()} presupuestos`);
+  await page.click('[data-p-sub]'); await page.waitForSelector('#r4-doc .r4doc-sub');
+  const euros = async () => (await txt('.r4doc-sub-n')).match(/[\d.]+,\d\d/g).map((s) => Number(s.replace(/\./g, '').replace(',', '.')));
+  const [cli20, sub20] = await euros();
+  const hoja = await txt('#r4-doc .hoja');
+  check('v1.9 demo: versión para la subcontrata −20 % sobre lo que paga el cliente', Math.abs(sub20 / cli20 - 0.8) < 0.002, `${sub20} / ${cli20}`);
+  check('v1.9 demo: el documento de la subcontrata no lleva cliente, GG/BI ni la rebaja', /SUBCONTRATA/.test(hoja) && /TOTAL A SUBCONTRATAR/.test(hoja) && /Conforme, la subcontrata/.test(hoja) && !/Joan Mas|Gastos generales|Beneficio industrial|Conforme, el cliente|20 %/.test(hoja));
+  await page.click('[data-pdoc-sub="30"]'); await page.waitForTimeout(150);
+  const [cli30, sub30] = await euros();
+  check('v1.9 demo: −30 % con un toque', Math.abs(sub30 / cli30 - 0.7) < 0.002 && cli30 === cli20, `${sub30} / ${cli30}`);
+  await foto('demo-v19-subcontrata', false);
+  await page.click('[data-pdoc-submo]'); await page.waitForTimeout(150);
+  check('v1.9 demo: «Solo mano de obra» deja el material a cargo de R4', /el material lo suministra/i.test(await txt('#r4-doc .hoja')) && (await euros())[1] < sub30);
+  await page.click('[data-pdoc-close]');
+  await page.click('[data-p-doc]'); await page.waitForSelector('#r4-doc .hoja');
+  check('v1.9 demo: el documento del cliente sigue igual (con su nombre y sin rastro de la subcontrata)', /Joan Mas/.test(await txt('#r4-doc .hoja')) && !/SUBCONTRATAR/.test(await txt('#r4-doc .hoja')) && (await page.locator('.r4doc-sub').count()) === 0);
+  await page.click('[data-pdoc-close]');
+  await page.click('[data-p-sel="2"]'); await page.waitForTimeout(350); await page.click('[data-p-amp]'); await page.waitForSelector('.pp-copia');
+  check('v1.9 demo: ampliación del presupuesto aceptado con nº propio (38-A1)', (await page.inputValue('#pp-codigo')) === '38-A1' && /Ampliación de 38/.test(await txt('.pp-copia')) && await page.isDisabled('#pp-codigo'));
+  await page.click('[data-p-lin-add="0"]'); await page.waitForTimeout(150);
+  await page.fill('[data-pl="0.0"][data-k="descripcion"]', 'Apuntalamiento adicional no previsto'); await page.fill('[data-pl="0.0"][data-k="cantidad"]', '2'); await page.fill('[data-pl="0.0"][data-k="precio"]', '300');
+  await page.click('.pp-acciones [data-p-guardar]'); await page.waitForSelector('[data-p-estado="aceptado"]');
+  check('v1.9 demo: ampliación guardada y marcada en la lista', (await txt('.pp-b-serie')) === '38-A1' && /Ampliación/.test(await txt('#p-lista .pp-row[aria-selected="true"]')) && /Aceptar ampliación/.test(await txt('[data-p-estado="aceptado"]')));
+  await foto('demo-v19-ampliacion', false);
+  await page.click('[data-p-estado="aceptado"]'); await page.waitForTimeout(450);
+  check('v1.9 demo: ampliación aceptada → suma a la misma obra (no abre otra)', /sumada a la obra 38/.test(await toast()), await toast());
+  await page.click('[data-go-obra]'); await page.waitForTimeout(300); await page.click('.seg [data-obra-tab="pres"]'); await page.waitForTimeout(250);
+  check('v1.9 demo: la obra 38 muestra la ampliación como extensión y sube el presupuesto vigente', /Ampliación 38-A1/.test(await txt('#ficha-obra')) && /22\.300/.test(await txt('.obra-hero')), (await txt('.obra-hero')).slice(0, 160));
+
+  // móvil
+  await page.setViewportSize({ width: 390, height: 844 });
+  for (const [sec, prep] of [['mission-control', null], ['mi-jornada', '[data-j-tab="agenda"]'], ['planning', null]]) {
+    await ir(sec); if (prep) { await page.click(prep); await page.waitForTimeout(250); }
+    const sobra = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    check(`v1.9 demo móvil: ${sec} sin desplazamiento horizontal`, sobra <= 1, `${sobra}px`);
+    if (sec === 'mi-jornada') check('v1.9 demo móvil: la agenda se lee día a día', await page.isVisible('.ag-lista') && !(await page.isVisible('.ag-sem')) && (await page.locator('.ag-ld').count()) === 7);
+    if (sec === 'planning') check('v1.9 demo móvil: el planning se abre con «hoy» a la vista', await page.evaluate(() => { const g = document.querySelector('.gantt'), h = g.querySelector('.gd.hoy'); const r = h.getBoundingClientRect(), gr = g.getBoundingClientRect(); return r.left >= gr.left && r.right <= gr.right; }));
+    await foto(`demo-v19-movil-${sec}`, false);
+  }
+  await page.setViewportSize({ width: 1440, height: 900 });
+}
+
 // 2) Modo en vivo · login con Google y control de Dirección
 if (MOCK_G && DIR) {
   const nuevo = `tecnico.${Date.now()}@gmail.example`;
@@ -272,6 +432,103 @@ if (MOCK_G && DIR) {
   await page.goto(`${URL0}/#mi-jornada`, { waitUntil: 'networkidle' }); await enVivo(page);
   await page.waitForTimeout(650); await page.screenshot({ path: `${OUT}/live-mi-jornada-direccion.png`, fullPage: true });
 
+  // v1.9 en vivo · Dirección: teléfono para ATLAS, agenda, tareas, solicitud → visita → presupuesto → obra pendiente, subcontrata, parada y ampliación
+  {
+    const txt = async (sel) => (await page.textContent(sel)).replace(/\s+/g, ' ').trim();
+    const toast = async () => (await page.textContent('#toast')).trim();
+    const vivo = async (h) => { await page.goto(`${URL0}/#${h}`, { waitUntil: 'networkidle' }); await enVivo(page); await page.waitForTimeout(250); };
+    const foto = async (n, full = true) => { await page.waitForTimeout(700); await page.screenshot({ path: `${OUT}/${n}.png`, fullPage: full }); };
+    await vivo('equipo');
+    await page.fill(`.eq-tel[data-eq-tel="${DIR}"]`, '600 000 001'); await page.press(`.eq-tel[data-eq-tel="${DIR}"]`, 'Tab');
+    await page.waitForFunction(() => /WhatsApp|teléfono|guardado/i.test(document.getElementById('toast').textContent), null, { timeout: 15000 }).catch(() => {});
+    await vivo('equipo');
+    check('v1.9 Equipo: el WhatsApp de cada persona se guarda (así ATLAS sabe quién le escribe)', (await page.inputValue(`.eq-tel[data-eq-tel="${DIR}"]`)).replace(/\D/g, '').endsWith('600000001'), await page.inputValue(`.eq-tel[data-eq-tel="${DIR}"]`));
+
+    await vivo('mi-jornada'); await page.click('[data-j-tab="agenda"]'); await page.waitForSelector('.ag-grid');
+    await page.click('.ag-barra [data-ag-nueva]'); await page.waitForSelector('#ag-modal:not([hidden])');
+    await page.fill('#ag-titulo', 'Visita de verificación'); await page.fill('#ag-form [name=hora]', '10:15'); await page.fill('#ag-form [name=lugar]', 'C/ Prueba 1, Palma');
+    await page.click('#ag-form button[type=submit]'); await page.waitForSelector('.ag-sem .ag-ev:has-text("Visita de verificación")', { timeout: 15000 });
+    await page.reload({ waitUntil: 'networkidle' }); await enVivo(page); await page.waitForSelector('.ag-hoy', { timeout: 15000 });   // recarga completa: lo que se ve viene de la base de datos
+    check('v1.9 Mi jornada: la cita de hoy sale en «Mi agenda de hoy»', /10:15/.test(await txt('.ag-hoy')) && /Visita de verificación/.test(await txt('.ag-hoy')));
+    await page.click('[data-j-tab="agenda"]'); await page.waitForSelector('.ag-grid');
+    check('v1.9 Agenda: la cita queda guardada en la base de datos (sigue tras recargar)', (await page.locator('.ag-sem .ag-ev:has-text("Visita de verificación")').count()) === 1);
+    await foto('live-v19-agenda');
+    await page.click('.ag-sem .ag-ev:has-text("Visita de verificación")'); await page.waitForSelector('#ag-modal:not([hidden])');
+    await page.click('[data-ag-estado="hecha"]'); await page.waitForSelector('.ag-sem .ag-ev.hecha:has-text("Visita de verificación")', { timeout: 15000 });
+    check('v1.9 Agenda: cita marcada como hecha', true);
+    await page.click('[data-j-tab="tareas"]'); await page.waitForSelector('.tarea-form');
+    const obraV = await page.$$eval('.tarea-form [name=obra_id] option', (os, c) => (os.find((o) => o.textContent.startsWith(c + ' ')) || {}).value, cod);
+    await page.selectOption('.tarea-form [name=obra_id]', obraV); await page.fill('.tarea-form [name=texto]', 'Llevar dos borriquetas'); await page.fill('.tarea-form [name=fecha_limite]', '2026-12-31');
+    await page.click('.tarea-form button[type=submit]'); await page.waitForSelector('.tarea:has-text("Llevar dos borriquetas")', { timeout: 15000 });
+    check('v1.9 Tareas: tarea nueva en la obra de verificación', new RegExp(cod).test(await txt('.tareas-g:has-text("Llevar dos borriquetas")')));
+    await foto('live-v19-tareas');
+    await page.check('.tarea:has-text("Llevar dos borriquetas") input[type=checkbox]'); await page.waitForSelector('.tareas-h', { timeout: 15000 });
+    check('v1.9 Tareas: hecha → pasa a las hechas', (await page.locator('.tareas-g .tarea:has-text("Llevar dos borriquetas")').count()) === 0 && /1 hecha/.test(await txt('.tareas-h summary')));
+
+    // solicitud real de la bandeja: se acepta → visita → presupuesto → aceptado → obra pendiente de inicio → planificada
+    await vivo('mission-control');
+    const sid = await page.$eval('.sol.nueva', (e) => e.id), S = '#' + sid, tituloSol = await txt(`${S} h3`);
+    check('v1.9 Mission Control: solicitudes reales con contacto y recorrido', (await page.locator('.sol').count()) >= 1 && (await page.locator(`${S} .sol-contacto a`).count()) >= 1 && (await page.locator(`${S} .sol-pasos li`).count()) === 5, tituloSol);
+    await page.click(`${S} [data-sol="aceptar"]`); await page.waitForSelector(`${S} [data-sol="visita"]`, { timeout: 15000 });
+    await page.click(`${S} [data-sol="visita"]`); await page.waitForSelector('#ag-modal:not([hidden])');
+    await page.click('#ag-form button[type=submit]'); await page.waitForFunction((s) => /Visita agendada/.test(document.querySelector(s + ' .sol-estado').textContent), S, { timeout: 15000 });
+    check('v1.9 Solicitud: se acepta y se agenda la visita desde la tarjeta', true, await txt(`${S} .sol-estado`));
+    await page.click(`${S} [data-sol="presupuestar"]`); await page.waitForSelector('#pp-titulo');
+    check('v1.9 Solicitud: «Presupuestar» lleva el título y el cliente al presupuesto nuevo', (await page.inputValue('#pp-titulo')) === tituloSol && (await page.inputValue('[data-pd="cliente_id"]')) !== '');
+    await page.click('[data-p-lin-add="0"]'); await page.fill('[data-pl="0.0"][data-k="descripcion"]', 'Reparación de viga'); await page.fill('[data-pl="0.0"][data-k="cantidad"]', '10'); await page.fill('[data-pl="0.0"][data-k="precio"]', '100');
+    await page.click('.pp-acciones [data-p-guardar]'); await page.waitForSelector('[data-p-estado="aceptado"]', { timeout: 15000 });
+    const serieS = (await page.textContent('.pp-b-serie')).trim();
+    await vivo('mission-control');
+    check('v1.9 Solicitud: con el presupuesto en borrador dice «pendiente de emitir»', new RegExp(serieS + ' · pendiente de emitir').test(await txt(`${S} .sol-estado`)), await txt(`${S} .sol-estado`));
+    await page.click(`${S} [data-sol="emitido"]`); await page.waitForSelector(`${S} [data-sol="pres-ok"]`, { timeout: 15000 });
+    await foto('live-v19-mission-control');
+    await page.click(`${S} [data-sol="pres-ok"]`); await page.click(`${S} [data-sol="pres-ok"]`);
+    await page.waitForFunction((s) => !document.querySelector(s), S, { timeout: 15000 });
+    check('v1.9 Solicitud: presupuesto aceptado → obra en «pendientes de inicio», sin planificar', new RegExp(serieS).test(await txt('#mc-pend')) && /Sin planificar/.test(await txt(`#mc-pend li:has-text("${serieS}")`)), await toast());
+    await vivo('planning');
+    const filaSin = `.plan-sin li:has-text("${serieS}")`;
+    check('v1.9 Planning: la obra aceptada espera en «Pendientes de planificar»', (await page.locator(filaSin).count()) === 1);
+    await page.fill(`${filaSin} [name=fecha_inicio]`, '2027-01-11'); await page.click(`${filaSin} button[type=submit]`);
+    await page.waitForFunction((c) => [...document.querySelectorAll('.gantt .gl')].some((e) => e.textContent.includes(c)), serieS, { timeout: 15000 });
+    check('v1.9 Planning: con fecha y cuadrilla entra en el planning', (await page.locator(filaSin).count()) === 0);
+
+    // obra por subcontrata, fin por contrato y parada
+    await vivo('obras'); await page.click('[data-obras-filtro="todas"]'); await page.click(`.obra-row:has-text("${cod}")`); await page.waitForTimeout(250);
+    await page.click('.seg [data-obra-tab="costes"]'); await page.waitForSelector('#sub-form');
+    await page.click('[data-sub-ej="subcontrata"]'); await page.fill('#sb-nom', 'Subcontrata de verificación'); await page.fill('#sb-imp', '5.000'); await page.check('#sub-form [name=subcontrata_material][value=si]');
+    await page.click('#sub-form button[type=submit]'); await page.waitForSelector('.kpis-mini .kpi.sub', { timeout: 15000 });
+    check('v1.9 Obras: ejecutada por subcontrata con lo que cobra (5.000 €) y recuadro propio', /5\.?000/.test(await txt('.kpis-mini .kpi.sub')) && /Subcontrata de verificación/.test(await txt('.obra-hero')), await txt('.kpis-mini .kpi.sub'));
+    await foto('live-v19-obra-subcontrata');
+    await page.click('.seg [data-obra-tab="datos"]'); await page.fill('#ob-fin', '2027-01-02'); await page.click('#obra-form button[type="submit"]');
+    await page.waitForFunction(() => /2 ene/.test(document.querySelector('.obra-hero').textContent), null, { timeout: 15000 });
+    check('v1.9 Obras: fin por contrato a mano (2 de enero)', /Fin por contrato/i.test(await txt('.obra-hero')));
+    await page.click('.obra-hero [data-obra-parar]'); await page.fill('#parar-form [name=motivo]', 'Falta la licencia'); await page.click('#parar-form button[type=submit]');
+    await page.waitForSelector('.obra-hero .obra-parada', { timeout: 15000 });
+    check('v1.9 Obras: obra parada con su motivo', /Falta la licencia/.test(await txt('.obra-hero .obra-parada')));
+    await vivo('planning');
+    const barra = `.gantt .gr:has(.gl:has-text("${cod}")) .gb`;
+    check('v1.9 Planning: la subcontrata parada sale en naranja con su marca violeta', /est-parada/.test(await page.getAttribute(barra, 'class')) && /ej-subcontrata/.test(await page.getAttribute(barra, 'class')));
+    await foto('live-v19-planning');
+    await page.click(barra); await page.waitForSelector('#plan-det'); await page.click('#plan-det [data-obra-reanudar]');
+    await page.waitForFunction((c) => { const gl = [...document.querySelectorAll('.gantt .gl')].find((e) => e.textContent.includes(c)), b = gl && gl.parentElement.querySelector('.gb'); return !!b && /est-en_curso|est-planificada/.test(b.className); }, cod, { timeout: 15000 });
+    check('v1.9 Planning: «Reanudar obra» desde la barra', /181, 140, 255/.test(await page.$eval(barra, (e) => getComputedStyle(e).backgroundImage)));
+
+    // ampliación del presupuesto aceptado antes (serieP)
+    await vivo('presupuestos'); await page.click(`#p-lista .pp-row:has-text("${serieP}")`); await page.waitForSelector('[data-p-amp]', { timeout: 15000 });
+    await page.click('[data-p-amp]'); await page.waitForSelector('.pp-copia');
+    check('v1.9 Ampliación: nº ligado al original', (await page.inputValue('#pp-codigo')) === serieP + '-A1');
+    await page.click('[data-p-lin-add="0"]'); await page.fill('[data-pl="0.0"][data-k="descripcion"]', 'Apuntalamiento no previsto'); await page.fill('[data-pl="0.0"][data-k="cantidad"]', '2'); await page.fill('[data-pl="0.0"][data-k="precio"]', '300');
+    await page.click('.pp-acciones [data-p-guardar]'); await page.waitForSelector('[data-p-estado="aceptado"]', { timeout: 15000 });
+    check('v1.9 Ampliación: guardada con el nº que pone la base de datos', (await page.textContent('.pp-b-serie')).trim() === serieP + '-A1', await page.textContent('.pp-b-serie'));
+    await page.click('[data-p-sub]'); await page.waitForSelector('#r4-doc .r4doc-sub');
+    check('v1.9 Subcontrata: documento −20 % sin datos del cliente', /TOTAL A SUBCONTRATAR/.test(await txt('#r4-doc .hoja')) && !/Conforme, el cliente/.test(await txt('#r4-doc .hoja')));
+    await page.click('[data-pdoc-close]');
+    await page.click('[data-p-estado="aceptado"]'); await page.waitForSelector('[data-go-obra]', { timeout: 15000 });
+    await page.click('[data-go-obra]'); await page.waitForSelector('.obra-hero'); await page.click('.seg [data-obra-tab="pres"]'); await page.waitForTimeout(300);
+    check('v1.9 Ampliación aceptada: suma a la obra original como extensión', new RegExp('Ampliación ' + serieP + '-A1').test(await txt('#ficha-obra')) && new RegExp(serieP + ' · ext 1').test(await txt('.obra-hero')), (await txt('.obra-hero')).slice(0, 120));
+    await foto('live-v19-obra-ampliacion');
+  }
+
 
   // c) el técnico entra en otro navegador: edita CRM, pero no ve Equipo ni toca ajustes
   const ctxT = await browser.newContext({ viewport: { width: 1440, height: 900 } });
@@ -281,6 +538,14 @@ if (MOCK_G && DIR) {
   check('Técnico: «Equipo y accesos» oculto', await pt.locator('#nav [data-id="equipo"]').isHidden());
   const cfg = await pt.evaluate(() => fetch('/api/r4', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ op: 'set_config', config: { eco_activo: 'true' } }) }).then((r) => r.status));
   check('Técnico: ajustes bloqueados en el servidor (403)', cfg === 403, String(cfg));
+  const ajena = await pt.evaluate((d) => fetch('/api/r4', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ op: 'agenda_set', titulo: 'Cita colada', fecha: '2026-12-15', hora: '10:00', usuario_email: d }) }).then((r) => r.status), DIR);
+  const propia = await pt.evaluate(() => fetch('/api/r4', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ op: 'agenda_set', titulo: 'Visita del técnico', fecha: '2026-12-15', hora: '10:00' }) }).then((r) => r.status));
+  check('v1.9 Técnico: apunta en su agenda (200) pero no en la de Dirección (403)', propia === 200 && ajena === 403, `${propia} / ${ajena}`);
+  await pt.goto(`${URL0}/#mi-jornada`, { waitUntil: 'networkidle' }); await enVivo(pt); await pt.click('[data-j-tab="agenda"]'); await pt.waitForSelector('.ag-grid');
+  await pt.click('.ag-barra [data-ag-nueva]'); await pt.waitForSelector('#ag-modal:not([hidden])');
+  check('v1.9 Técnico: en la cita solo puede elegirse a sí mismo', (await pt.locator('#ag-form [name=usuario_email] option').count()) === 1 && await pt.isDisabled('#ag-form [name=usuario_email]'));
+  await pt.click('[data-ag-cerrar]');
+  check('v1.9 Técnico: ve la agenda de Dirección (la oficina sabe dónde está el jefe)', (await pt.locator('.ag-chip').count()) >= 3);
   await pt.goto(`${URL0}/#configuracion`, { waitUntil: 'networkidle' });
   await pt.waitForTimeout(650); await pt.screenshot({ path: `${OUT}/live-tecnico.png`, fullPage: true });
 
@@ -322,12 +587,18 @@ if (MOCK_G && DIR) {
   await pc.waitForTimeout(650); await pc.screenshot({ path: `${OUT}/live-portal-cliente.png`, fullPage: true });
   const fuga = await pc.evaluate(() => fetch('/api/r4', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ op: 'coste_add', tipo: 'indirecto', concepto: 'x', importe: 1 }) }).then((r) => r.status));
   check('cliente: no puede tocar costes (403)', fuga === 403, String(fuga));
+  const fugaAg = await pc.evaluate(() => Promise.all([{ op: 'agenda_set', titulo: 'x', fecha: '2026-12-15' }, { op: 'tarea_set', texto: 'x' }, { op: 'solicitud_estado', id: 1, accion: 'aceptar' }, { op: 'obra_parar', id: 1 }]
+    .map((b) => fetch('/api/r4', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b) }).then((r) => r.status))));
+  check('v1.9 cliente: sin agenda, tareas, solicitudes ni paradas (403)', fugaAg.every((x) => x === 403), fugaAg.join(' '));
+  const resumenCli = await pc.evaluate(() => fetch('/api/r4?op=summary').then((r) => r.json()));
+  const datosCli = resumenCli.data || resumenCli;
+  check('v1.9 cliente: su resumen trae su obra, pero no la agenda, las tareas ni quién la ejecuta', ((datosCli.portal || {}).obras || []).length >= 1 && !('agenda' in datosCli) && !('tareas' in datosCli) && !('agenda_personas' in datosCli) && !/subcontrata|parada_motivo|tareas_pendientes/.test(JSON.stringify(resumenCli)), Object.keys(datosCli).join(',') + ' · ' + ((datosCli.portal || {}).obras || []).length + ' obra(s)');
   await ctxC.close();
   errors.length = 0;
 
   // e) móvil (Dirección)
   await page.setViewportSize({ width: 390, height: 844 });
-  for (const sec of ['equipo', 'bandeja', 'mi-jornada', 'obras', 'planning', 'costes']) {
+  for (const sec of ['mission-control', 'equipo', 'bandeja', 'mi-jornada', 'obras', 'planning', 'costes']) {
     await page.goto(`${URL0}/#${sec}`, { waitUntil: 'networkidle' });
     await page.waitForTimeout(650); await page.screenshot({ path: `${OUT}/live-movil-${sec}.png`, fullPage: true });
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);

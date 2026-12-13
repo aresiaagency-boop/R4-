@@ -22,6 +22,10 @@ Este archivo resume lo que el código debe cumplir y dónde está implementado. 
 | Facturación Verifactu (con/sin VERI*FACTU, SII) | EUNOMÍA | 1 | Prototipo + interruptor | vistas 07 y 10 |
 | Control financiero mensual | PLUTO | 5 | Prototipo | vista 08 |
 | Hoja de ruta y datos pendientes | — | — | **Hecho** | vista 11 |
+| Solicitudes: de la entrada a la obra (se acepta / no, visita, presupuesto, obra pendiente de inicio) | ATLAS · ECO | 2 | **Hecho (v1.9)** | `r4_gestion` `solicitud_estado` · `public/agenda.js` · vista 00 |
+| Agenda del equipo y tareas por obra (plataforma + WhatsApp) | ATLAS | 2–4 | **Hecho (v1.9)**; flujo n8n por publicar | `agenda`, `obra_tareas`, `r4_atlas` · `n8n/R4_ATLAS_equipo.json` · vista 01 |
+| Obras por subcontrata, fin por contrato, paradas, planning por ejecutor | KAIRÓS · HEFESTO | 4 | **Hecho (v1.9)** | `obras.ejecucion…` · vistas 05 y 06 |
+| Ampliaciones de presupuesto y versión para subcontrata | DÉDALO | 3 | **Hecho (v1.9)** | `presupuestos.ampliacion_de` · vista 04 |
 
 ## Reglas del CRM implementadas
 - Deduplicación por email y teléfono antes de crear contacto (`r4_aplicar_extraccion`).

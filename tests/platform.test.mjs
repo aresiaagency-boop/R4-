@@ -180,7 +180,7 @@ test('API: GET solo permite summary', async () => {
 });
 
 test('n8n: flujos coherentes (conexiones y credenciales)', () => {
-  for (const f of ['R4_setup_db', 'R4_ECO_gmail', 'R4_API', 'R4_documentos']) {
+  for (const f of ['R4_setup_db', 'R4_ECO_gmail', 'R4_API', 'R4_documentos', 'R4_ATLAS_equipo']) {
     const wf = JSON.parse(readFileSync(new URL(`../n8n/${f}.json`, import.meta.url), 'utf8'));
     const names = new Set(wf.nodes.map((n) => n.name));
     assert.equal(names.size, wf.nodes.length, `${f}: nombres de nodo duplicados`);
@@ -429,4 +429,130 @@ test('BC3 fiel al original: expresiones (tipo 3), ~K del arquitecto y Excel comp
   const crudo = X.xlsxR4(p, null), comp = await X.comprimirZip(crudo);
   assert.ok(comp.length < crudo.length, 'el Excel descargado va comprimido');
   assert.equal(X.mediciones(await X.leerXLSX(comp)).capitulos[0].partidas[0].cantidad, 7.5);
+});
+
+// v1.9 · Puesta en marcha: agenda, tareas, solicitudes, obras por subcontrata, ampliaciones y ATLAS equipo
+test('v1.9: validación de agenda, tareas, solicitudes, paradas, subcontrata y ampliaciones', () => {
+  const ok = (b) => { const r = buildPayload(b); assert.equal(r.error, undefined, JSON.stringify(b) + ' → ' + r.error); return r.payload; };
+  const mal = (b, m) => assert.ok(buildPayload(b).error, m || JSON.stringify(b));
+  const c = ok({ op: 'agenda_set', titulo: ' Visita con el arquitecto ', tipo: 'visita', fecha: '2026-12-15', hora: '09:30', duracion_min: 60, usuario_email: 'Jordi@R4.es', oportunidad_id: 4, actor: { rol: 'direccion' } });
+  assert.equal(c.titulo, 'Visita con el arquitecto'); assert.equal(c.hora, '09:30'); assert.equal(c.actor, undefined);
+  mal({ op: 'agenda_set', titulo: 'x', fecha: '2026-12-15', hora: '25:00' }, 'hora imposible');
+  mal({ op: 'agenda_set', titulo: 'x', fecha: '15/12/2026' }, 'fecha con barras');
+  mal({ op: 'agenda_set', titulo: 'x', fecha: '2026-12-15', tipo: 'fiesta' }, 'tipo desconocido');
+  mal({ op: 'agenda_set', titulo: 'x', fecha: '2026-12-15', usuario_email: 'no-es-correo' }, 'dueño que no es un correo');
+  mal({ op: 'agenda_set', fecha: '2026-12-15' }, 'cita nueva sin título');
+  ok({ op: 'agenda_estado', id: 3, estado: 'cancelada' }); mal({ op: 'agenda_estado', id: 3, estado: 'borrada' }); mal({ op: 'agenda_estado', estado: 'hecha' });
+  assert.equal(ok({ op: 'tarea_set', obra_id: 5, texto: 'Llevar dos borriquetas', fecha_limite: '2026-12-16', asignado: 'Joan' }).texto, 'Llevar dos borriquetas');
+  mal({ op: 'tarea_set', obra_id: 5 }, 'tarea nueva sin texto'); mal({ op: 'tarea_estado', id: 1, estado: 'a medias' }); ok({ op: 'tarea_estado', id: 1, estado: 'hecha' }); ok({ op: 'tarea_del', id: 1 }); mal({ op: 'tarea_del' });
+  ok({ op: 'solicitud_estado', id: 2, accion: 'rechazar', motivo: 'Fuera de Mallorca', aviso: 'whatsapp' });
+  mal({ op: 'solicitud_estado', id: 2, accion: 'borrar' }); mal({ op: 'solicitud_estado', id: 2, accion: 'rechazar', aviso: 'sms' }); mal({ op: 'solicitud_estado', accion: 'aceptar' });
+  ok({ op: 'obra_parar', id: 1, motivo: 'Falta material' }); ok({ op: 'obra_reanudar', id: 1 }); mal({ op: 'obra_parar' }); mal({ op: 'obra_parar', id: 1, fecha: 'ayer' });
+  const ob = ok({ op: 'obra_set', id: 5, ejecucion: 'mixta', subcontrata: 'Estructuras Benjamín', subcontrata_importe: '9.000', subcontrata_material: false, fecha_fin_manual: '2027-01-02', avance_manual: 40 });
+  assert.equal(ob.subcontrata_importe, '9000'); assert.equal(ob.fecha_fin_manual, '2027-01-02');
+  mal({ op: 'obra_set', id: 5, ejecucion: 'externa' }); mal({ op: 'obra_set', id: 5, avance_manual: 140 }); mal({ op: 'obra_set', id: 5, fecha_fin_manual: '2/1/2027' });
+  const amp = ok({ op: 'presupuesto_set', titulo: 'Ampliación 1', ampliacion_de: 12, oportunidad_id: 3, capitulos: [{ numero: '1', titulo: 'NO PREVISTOS', lineas: [{ descripcion: 'Apuntalamiento extra', cantidad: 2, precio: 300 }] }] });
+  assert.equal(String(amp.ampliacion_de), '12'); assert.equal(String(amp.oportunidad_id), '3');
+  mal({ op: 'presupuesto_set', titulo: 'x', ampliacion_de: 'doce' });
+  assert.equal(ok({ op: 'usuario_set', email: 'jefe@r4.es', telefono: '+34 600 000 001' }).telefono.replace(/\D/g, '').slice(-9), '600000001');
+  mal({ op: 'usuario_set', email: 'jefe@r4.es', telefono: '12' }, 'teléfono demasiado corto'); mal({ op: 'usuario_set', email: 'jefe@r4.es', telefono: '600<script>' });
+  assert.equal(ok({ op: 'set_config', config: { solicitud_rechazo_texto: 'Buenos días, {nombre}:\nNo podemos atender «{titulo}».' } }).config.solicitud_rechazo_texto, 'Buenos días, {nombre}:\nNo podemos atender «{titulo}».');
+});
+
+test('v1.9: la agenda como imagen (PNG sin dependencias) y /api/agenda-img solo con la clave de n8n', async () => {
+  const { agendaPNG, ajustar, ancho, MAX_FILAS } = await import('../lib/png.js');
+  const { inflateSync } = await import('node:zlib');
+  const d = { titulo: 'Agenda de hoy · lunes 14 de diciembre', subtitulo: 'Dirección R4', varios_dias: false, filas: [
+    { hora: '09:30', hasta: '10:30', texto: 'Visita · Aluminosis en forjado', detalle: "C/ Neptú 12, s'Arenal", tipo: 'visita' }, { hora: 'Día', texto: 'Curso de prevención — ¿quién va?', tipo: 'personal', hecha: true }] };
+  const img = agendaPNG(d);
+  assert.deepEqual([...img.subarray(0, 8)], [137, 80, 78, 71, 13, 10, 26, 10]);
+  const w = img.readUInt32BE(16), h = img.readUInt32BE(20);
+  assert.equal(w, 1080); assert.ok(h > 300 && h < 700, 'alto ' + h);
+  // el IDAT se descomprime y tiene una fila de 1 + 3·ancho bytes por línea; el fondo es azul marino y hay texto (píxeles claros)
+  const idat = img.subarray(img.indexOf('IDAT') + 4, img.indexOf('IEND') - 8), crudo = inflateSync(idat);
+  assert.equal(crudo.length, h * (1 + 3 * w));
+  let claros = 0; for (let i = 1; i < crudo.length; i += 97) if (crudo[i] > 200) claros++; assert.ok(claros > 20, 'sin texto dibujado');
+  assert.ok(agendaPNG(d).equals(img), 'misma entrada, misma imagen');
+  assert.ok(ancho('b26', ajustar('b26', 'x'.repeat(400), 300)) <= 300);
+  const larga = agendaPNG({ titulo: 'Agenda', varios_dias: true, filas: Array.from({ length: 60 }, (_, i) => ({ dia: 'día ' + (i >> 3), hora: '09:00', texto: 'Cita ' + i })) });
+  assert.ok(larga.readUInt32BE(20) < 3200, 'la imagen no crece sin límite'); assert.equal(MAX_FILAS, 24);
+  assert.ok(agendaPNG({}).length > 500 && agendaPNG({ filas: [{ texto: '\u{1F600} 你好 ñ' }] }).length > 500, 'entradas vacías o con letras que no están en la fuente no rompen');
+
+  const h2 = (await import('../api/agenda-img.js')).default;
+  const pedir = async (headers, body, method = 'POST') => { const res = fakeRes(); await h2({ method, headers, body }, res); return res; };
+  assert.equal((await pedir({}, d)).statusCode, 403);
+  assert.equal((await pedir({ 'x-r4-key': 'otra-clave-cualquiera-000' }, d)).statusCode, 403);
+  assert.equal((await pedir({ 'x-r4-key': process.env.R4_API_KEY }, d, 'GET')).statusCode, 405);
+  const bien = await pedir({ 'x-r4-key': process.env.R4_API_KEY }, { ...d, filas: [...d.filas, { texto: 'x'.repeat(5000), tipo: '<script>' }, null] });
+  assert.equal((await pedir({ 'x-r4-key': process.env.R4_API_KEY }, { __demasiado: true })).statusCode, 413);
+  assert.equal((await pedir({ 'x-r4-key': process.env.R4_API_KEY }, {})).statusCode, 400, 'sin lista de citas no se dibuja una imagen vacía');
+  assert.equal(bien.statusCode, 200); const j = bien.json();
+  assert.equal(j.ok, true); assert.equal(j.ancho, 1080); assert.ok(Buffer.from(j.png, 'base64').subarray(1, 4).toString() === 'PNG');
+});
+
+test('v1.9: ATLAS equipo — del WhatsApp de Evolution a la acción para r4_atlas (nodos de código del flujo)', async () => {
+  const P = await import('../n8n/atlas-equipo-prompt.mjs');
+  const wf = JSON.parse(readFileSync(new URL('../n8n/R4_ATLAS_equipo.json', import.meta.url), 'utf8'));
+  const cod = (n) => wf.nodes.find((x) => x.name === n).parameters.jsCode;
+  // ejecuta un nodo «Code» como n8n: $json = entrada, $('Nodo').first().json = salida de otro nodo
+  const correr = (nombre, $json, otros = {}) => new Function('$json', '$', `return (async () => { ${cod(nombre)} })();`)($json, (n) => ({ first: () => ({ json: otros[n] }) }));
+  const evo = (data, extra = {}) => ({ body: { event: 'messages.upsert', instance: 'ATLASR4', server_url: 'https://evo.example/', data, ...extra } });
+  const txt = (await correr('Leer mensaje', evo({ key: { remoteJid: '34600000001@s.whatsapp.net', fromMe: false, id: 'ABC' }, message: { conversation: ' ¿Qué tengo hoy? ' }, messageType: 'conversation' })))[0].json;
+  assert.deepEqual([txt.valido, txt.numero, txt.telefono, txt.texto, txt.es_audio, txt.server_url], [true, '34600000001', '34600000001', '¿Qué tengo hoy?', false, 'https://evo.example']);
+  const audio = (await correr('Leer mensaje', evo({ key: { remoteJid: '111222333444@lid', senderPn: '34600000404@s.whatsapp.net', id: 'AUD' }, message: { audioMessage: { seconds: 6 } }, messageType: 'audioMessage' })))[0].json;
+  assert.deepEqual([audio.valido, audio.telefono, audio.jid, audio.es_audio, audio.msg_id], [true, '34600000404', '111222333444', true, 'AUD']);
+  for (const [caso, e] of Object.entries({
+    'mensaje propio': evo({ key: { remoteJid: '34600000001@s.whatsapp.net', fromMe: true }, message: { conversation: 'hola' } }),
+    grupo: evo({ key: { remoteJid: '1203630@g.us' }, message: { conversation: 'hola' } }),
+    'otro evento': { body: { event: 'connection.update', data: {} } },
+    'sin texto ni audio': evo({ key: { remoteJid: '34600000001@s.whatsapp.net' }, message: { imageMessage: {} } }) })) {
+    assert.equal((await correr('Leer mensaje', e))[0].json.valido, false, caso);
+  }
+  const ctx = { equipo: true, usuario: { email: 'jefe@r4.es', nombre: 'Rafa', rol: 'direccion' }, hoy: '2026-12-14', dia_semana: 'lunes', hora: '08:02', obras: [{ codigo: '36', titulo: 'Mecanovigas en forjado de garaje' }], personas: ['Jordi Bauzà', 'Rafa'],
+    wa: { url: 'https://evo.example', instancia: 'ATLASR4', plataforma_url: 'https://r4.example' } };
+  const prep = (await correr('Preparar petición IA', {}, { 'Leer mensaje': txt, 'Contexto (quién escribe)': { r: ctx } }))[0].json;
+  assert.equal(prep.body.response_format.json_schema.strict, true);
+  assert.deepEqual(prep.body, P.atlasRequestBody(ctx, '¿Qué tengo hoy?'), 'el flujo manda exactamente la petición de n8n/atlas-equipo-prompt.mjs');
+  assert.match(prep.body.messages[1].content, /Hoy es lunes 2026-12-14[\s\S]*36 = Mecanovigas/);
+  assert.equal((await correr('Preparar petición IA', { text: '' }, { 'Leer mensaje': audio, 'Contexto (quién escribe)': { r: ctx } }))[0].json.vacio, true, 'audio sin transcripción');
+  assert.equal((await correr('Preparar petición IA', { text: 'Apunta comida con Sika el viernes' }, { 'Leer mensaje': audio, 'Contexto (quién escribe)': { r: ctx } }))[0].json.mensaje, 'Apunta comida con Sika el viernes');
+  // el esquema estricto exige todas las propiedades; la acción que va al SQL lleva solo lo que tiene valor y forma correcta
+  assert.deepEqual([...P.ATLAS_SCHEMA.required].sort(), Object.keys(P.ATLAS_SCHEMA.properties).sort()); assert.equal(P.ATLAS_SCHEMA.additionalProperties, false);
+  const modelo = (o) => ({ choices: [{ message: { content: JSON.stringify({ tipo: 'ayuda', titulo: '', fecha: '', hora: '', duracion_min: 0, clase: '', lugar: '', para: '', de: '', dias: 0, obra: '', texto: '', asignado: '', numero: '', notas: '', ...o }) } }] });
+  const acc = async (o) => (await correr('Leer acción', typeof o === 'string' ? { choices: [{ message: { content: o } }] } : modelo(o), { 'Leer mensaje': txt }))[0].json;
+  assert.deepEqual(await acc({ tipo: 'cita_crear', titulo: 'Visita con el arquitecto', fecha: '2026-12-15', hora: '9:30', clase: 'visita', lugar: 'Son Ferriol' }),
+    { telefono: '34600000001', accion: { tipo: 'cita_crear', titulo: 'Visita con el arquitecto', lugar: 'Son Ferriol', fecha: '2026-12-15', hora: '09:30', clase: 'visita' }, atlas: P.ATLAS_VERSION });
+  assert.deepEqual((await acc({ tipo: 'agenda_consultar', fecha: '2026-12-14', dias: 7, de: 'todos' })).accion, { tipo: 'agenda_consultar', de: 'todos', fecha: '2026-12-14', dias: 7 });
+  assert.deepEqual((await acc({ tipo: 'tarea_hecha', obra: '36', numero: '2', fecha: 'mañana', hora: '25:99', duracion_min: 99999, dias: 400 })).accion, { tipo: 'tarea_hecha', obra: '36', numero: '2' });
+  assert.deepEqual((await acc({ tipo: 'borrar_todo', texto: 'x' })).accion, { tipo: 'ayuda', texto: 'x' }, 'una acción que no existe es «ayuda»');
+  assert.deepEqual((await acc('esto no es JSON')).accion, { tipo: 'ayuda' });
+  // respuesta: texto siempre; imagen solo si hay citas y la plataforma tiene URL
+  const comp = async (r, c = ctx) => (await correr('Componer respuesta', { r }, { 'Leer mensaje': txt, 'Contexto (quién escribe)': { r: c } }))[0].json;
+  const con = await comp({ respuesta: '🗓 *Agenda de hoy*', imagen: { titulo: 'Agenda de hoy · lunes 14 de diciembre', filas: [{ hora: '09:30', texto: 'Visita' }] } });
+  assert.deepEqual([con.url, con.instancia, con.number, con.text, con.plataforma, con.imagen.pie], ['https://evo.example', 'ATLASR4', '34600000001', '🗓 *Agenda de hoy*', 'https://r4.example', '08:02']);
+  assert.equal((await comp({ respuesta: 'Sin citas.', imagen: { titulo: 'Agenda', filas: [] } })).imagen, null);
+  assert.equal((await comp({ respuesta: 'x', imagen: { filas: [{}] } }, { ...ctx, wa: { url: '', instancia: '' } })).imagen, null, 'sin URL de la plataforma no hay imagen');
+  assert.equal((await comp({}, { ...ctx, wa: {} })).url, 'https://evo.example', 'sin configuración, se contesta al Evolution que envió el mensaje');
+  // el webhook es público: nada se apunta sin que Evolution confirme (con la apikey de n8n) que el mensaje existe y es de ese número
+  const conf = async (resp, msg = { ...txt, msg_id: '3EB0A1B2C3D4E5F6' }) => (await correr('Comprobar mensaje', resp, { 'Leer mensaje': msg }))[0].json.confirmado;
+  assert.equal(await conf({ messages: { total: 1, records: [{ key: { id: '3EB0A1B2C3D4E5F6', fromMe: false, remoteJid: '34600000001@s.whatsapp.net' } }] } }), true, 'respuesta de Evolution v2');
+  assert.equal(await conf([{ key: { id: '3EB0A1B2C3D4E5F6', remoteJid: '34600000001@s.whatsapp.net' } }]), true, 'respuesta en lista');
+  assert.equal(await conf({ messages: { total: 0, records: [] } }), false, 'mensaje inventado: Evolution no lo conoce');
+  assert.equal(await conf({ messages: { records: [{ key: { id: '3EB0A1B2C3D4E5F6', remoteJid: '34699999999@s.whatsapp.net' } }] } }), false, 'el mensaje existe pero es de otro número');
+  assert.equal(await conf({ error: { message: '404 Not Found' } }), false, 'Evolution no responde: no se actúa');
+  assert.equal(await conf({ messages: { records: [{ key: { id: 'ABC', remoteJid: '34600000001@s.whatsapp.net' } }] } }, { ...txt, msg_id: 'ABC' }), false, 'identificador demasiado corto');
+  assert.equal(await conf({ messages: { records: [{ key: { id: '3EB0A1B2C3D4E5F6', remoteJid: '111222333444@lid' } }] } }, { ...audio, msg_id: '3EB0A1B2C3D4E5F6' }), true, 'WhatsApp con identificador oculto (@lid)');
+  const c = wf.connections;
+  assert.equal(c['¿Es del equipo?'].main[0][0].node, 'Evolution · confirmar mensaje'); assert.equal(c['¿Mensaje confirmado?'].main[1][0].node, 'Mensaje no confirmado: no se hace nada');
+  const antesDeConfirmar = new Set(['POST /webhook/atlas-equipo', 'Leer mensaje', '¿Mensaje de una persona?', 'Contexto (quién escribe)', '¿Es del equipo?', 'Evolution · confirmar mensaje', 'Comprobar mensaje', '¿Mensaje confirmado?', 'Reenviar a ATLAS clientes', 'Reenviar lo demás a ATLAS clientes', 'Mensaje no confirmado: no se hace nada']);
+  for (const [desde, sal] of Object.entries(c)) for (const rama of sal.main) for (const l of rama) if (['Ejecutar (r4_atlas)', 'ATLAS · entender (OpenAI)', 'Transcribir (OpenAI)'].includes(l.node)) assert.ok(!antesDeConfirmar.has(desde), `${desde} llega a ${l.node} sin confirmar el mensaje`);
+  assert.equal(c['¿Mensaje confirmado?'].main[0][0].node, '¿Es un audio?');
+  for (const n of ['Contexto (quién escribe)', 'Ejecutar (r4_atlas)']) assert.equal(wf.nodes.find((x) => x.name === n).onError, 'continueRegularOutput', n + ': si falla la base de datos el flujo sigue');
+  assert.match(wf.nodes.find((x) => x.name === '¿Es del equipo?').parameters.conditions.conditions[0].leftValue, /\(\$json\.r \|\| \{\}\)\.equipo/, 'sin respuesta de la BD → no es del equipo → ATLAS de clientes');
+  // el webhook contesta al recibir (Evolution no espera) y nadie que no sea del equipo se queda sin atender
+  const wh = wf.nodes.find((n) => n.type === 'n8n-nodes-base.webhook'); assert.equal(wh.parameters.responseMode, 'onReceived'); assert.equal(wh.parameters.path, 'atlas-equipo');
+  assert.equal(wf.connections['¿Es del equipo?'].main[1][0].node, 'Reenviar a ATLAS clientes');
+  assert.equal(wf.connections['¿Mensaje de una persona?'].main[1][0].node, 'Reenviar lo demás a ATLAS clientes');
+  for (const n of wf.nodes.filter((x) => /Evolution/.test(x.name))) assert.equal(n.credentials.httpHeaderAuth.name, 'Evolution API R4', n.name);
+  assert.equal(JSON.stringify(wf).includes('apikey":'), false, 'ninguna apikey escrita en el flujo');
 });

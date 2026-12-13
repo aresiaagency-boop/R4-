@@ -1,5 +1,5 @@
 // Genera los flujos de n8n de R4 a partir de las fuentes del repo:
-//   db/schema.sql + n8n/eco-prompt.mjs  →  n8n/R4_setup_db.json, n8n/R4_ECO_gmail.json, n8n/R4_API.json
+//   db/schema.sql + n8n/*-prompt.mjs  →  n8n/R4_setup_db.json, R4_ECO_gmail.json, R4_API.json, R4_documentos.json, R4_ATLAS_equipo.json
 // Uso: npm run build:n8n
 import { readFileSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { ecoRequestBody, ECO_VERSION } from '../n8n/eco-prompt.mjs';
 import { DOC_PROMPT, DOC_SCHEMA, DOC_VERSION } from '../n8n/doc-prompt.mjs';
+import { ATLAS_PROMPT, ATLAS_SCHEMA, ATLAS_MODEL, ATLAS_VERSION, ACCIONES, CLASES, atlasContexto, atlasAccion } from '../n8n/atlas-equipo-prompt.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const out = (f, wf) => { writeFileSync(join(root, 'n8n', f), JSON.stringify(wf, null, 2) + '\n'); console.log('✓ n8n/' + f, `(${wf.nodes.length} nodos)`); };
@@ -16,7 +17,8 @@ const uid = (s) => { const h = createHash('sha1').update('r4:' + s).digest('hex'
 const CRED = {
   postgres: { postgres: { id: 'Zcr7iqVn6j1Z7UAb', name: 'Postgres account' } },
   openai: { openAiApi: { id: 'ibzYsjSd50fbsD3I', name: 'OpenAI account' } },
-  r4key: { httpHeaderAuth: { id: 'kgItKJrwVQyHIxOP', name: 'R4 API key' } }
+  r4key: { httpHeaderAuth: { id: 'kgItKJrwVQyHIxOP', name: 'R4 API key' } },
+  evolution: { httpHeaderAuth: { id: 'gXGpzwwNm2w021Tn', name: 'Evolution API R4' } }
 };
 
 const node = (name, type, typeVersion, position, parameters, extra = {}) => ({ id: uid(name), name, type, typeVersion, position, parameters, ...extra });
@@ -288,5 +290,164 @@ out('R4_documentos.json', {
     ['Leer resultado', 'Responder']
   ]),
   settings: { ...settings, saveDataSuccessExecution: 'none' },
+  pinData: {}
+});
+
+// ---------------------------------------------------------------- 5) ATLAS equipo (WhatsApp del equipo → agenda y tareas)
+// Evolution llama a ESTE webhook. Si quien escribe es del equipo (su teléfono está en Equipo y accesos) se atiende aquí;
+// si no, el mensaje se reenvía tal cual al flujo original ATLASR4 (/webhook/atlasr4), que no se toca.
+// El webhook no lleva clave (Evolution Manager solo admite una URL): por eso, antes de actuar por alguien del equipo,
+// «Evolution · confirmar mensaje» comprueba con la apikey de n8n que el mensaje existe de verdad y es de ese número.
+const ATLAS_CLIENTES_URL = 'https://r4-n8n.7dklrk.easypanel.host/webhook/atlasr4';
+const AT_LEER = `// Mensaje de Evolution API v2 (evento messages.upsert) → datos mínimos para ATLAS equipo
+const b = $json.body || {};
+const d = b.data || {};
+const k = d.key || {};
+const m = d.message || {};
+let jid = String(k.remoteJid || '');
+if (/@lid$/.test(jid)) jid = String(k.senderPn || k.remoteJidAlt || d.senderPn || jid);   // WhatsApp con identificador oculto: el teléfono viene aparte
+const numero = jid.replace(/@.*$/, '').replace(/[^0-9]/g, '');
+const texto = String(m.conversation || (m.extendedTextMessage && m.extendedTextMessage.text) || '').trim();
+const esAudio = !!m.audioMessage || d.messageType === 'audioMessage';
+const evento = String(b.event || '').toLowerCase().replace(/_/g, '.');
+const valido = evento === 'messages.upsert' && k.fromMe !== true && !/@g\\.us$|@broadcast$|@newsletter$/.test(String(k.remoteJid || '')) && numero.length >= 9 && (texto !== '' || esAudio);
+return [{ json: { valido, numero, telefono: numero, jid: String(k.remoteJid || '').replace(/@.*$/, ''), texto: texto.slice(0, 2000), es_audio: esAudio && texto === '', msg_id: String(k.id || ''),
+  instancia: String(b.instance || ''), server_url: String(b.server_url || '').replace(/\\/$/, ''), original: b } }];`;
+const AT_CONFIRMAR = `// El webhook es público y el teléfono viene en el cuerpo: antes de actuar en nombre de alguien del equipo se comprueba con Evolution
+// (con su apikey, que solo tiene n8n) que ese mensaje existe y es de ese número. Un POST inventado no pasa de aquí.
+const m = $('Leer mensaje').first().json;
+const s = JSON.stringify($json || {});
+const id = String(m.msg_id || '');
+const confirmado = id.length >= 8 && s.includes('"' + id + '"') && ((m.numero && s.includes(m.numero)) || (m.jid && s.includes(m.jid)));
+return [{ json: { confirmado, motivo: confirmado ? '' : (id.length < 8 ? 'el mensaje no trae identificador' : 'Evolution no devuelve ese mensaje para ese número') } }];`;
+const AT_AUDIO = `// El audio que devuelve Evolution (base64) → archivo para la transcripción
+const r = $json;
+const b64 = String(r.base64 || (r.data && r.data.base64) || '');
+if (!b64) return [{ json: { sin_audio: true } }];
+const mime = String(r.mimetype || 'audio/ogg').split(';')[0];
+const bin = await this.helpers.prepareBinaryData(Buffer.from(b64, 'base64'), 'audio.' + (mime.includes('mpeg') ? 'mp3' : mime.includes('mp4') ? 'm4a' : 'ogg'), mime);
+return [{ json: {}, binary: { data: bin } }];`;
+const AT_PREPARAR = `// Petición a OpenAI con salida JSON estricta (${ATLAS_VERSION}, ver n8n/atlas-equipo-prompt.mjs)
+const atlasContexto = ${atlasContexto.toString()};
+const m = $('Leer mensaje').first().json;
+const c = $('Contexto (quién escribe)').first().json.r;
+const mensaje = m.es_audio ? String($json.text || '').trim() : m.texto;
+if (!mensaje) return [{ json: { vacio: true } }];
+return [{ json: { mensaje, body: {
+  model: ${JSON.stringify(ATLAS_MODEL)}, temperature: 0,
+  response_format: { type: 'json_schema', json_schema: { name: 'accion_atlas_equipo', strict: true, schema: ${JSON.stringify(ATLAS_SCHEMA)} } },
+  messages: [
+    { role: 'system', content: ${JSON.stringify(ATLAS_PROMPT)} },
+    { role: 'user', content: atlasContexto(c) + '\\n\\nMENSAJE DEL EQUIPO:\\n"""\\n' + mensaje.slice(0, 2000) + '\\n"""' }
+  ]
+} } }];`;
+const AT_LEER_ACCION = `// Respuesta del modelo → acción para r4_atlas (si no se entiende: ayuda)
+const ACCIONES = ${JSON.stringify(ACCIONES)}, CLASES = ${JSON.stringify(CLASES)};
+${atlasAccion.toString()}
+const m = $('Leer mensaje').first().json;
+let x = null;
+try { x = JSON.parse($json.choices[0].message.content); } catch (e) { x = { tipo: 'ayuda' }; }
+return [{ json: { telefono: m.telefono, accion: atlasAccion(x), atlas: '${ATLAS_VERSION}' } }];`;
+const AT_COMPONER = `// Respuesta de r4_atlas → mensaje para Evolution (y, si es una consulta de agenda con citas, la imagen)
+const m = $('Leer mensaje').first().json;
+const c = $('Contexto (quién escribe)').first().json.r || {};
+const r = $json.r || {};
+const wa = c.wa || {};
+const img = r.imagen && Array.isArray(r.imagen.filas) && r.imagen.filas.length && wa.plataforma_url ? Object.assign({}, r.imagen, { pie: c.hora || '' }) : null;
+return [{ json: { url: wa.url || m.server_url, instancia: wa.instancia || m.instancia, number: m.numero,
+  text: String(r.respuesta || 'No he podido hacerlo ahora. Prueba otra vez en un momento.').slice(0, 3500), imagen: img, plataforma: wa.plataforma_url || '' } }];`;
+const evoNode = (name, pos, parameters, extra = {}) => node(name, 'n8n-nodes-base.httpRequest', 4.2, pos,
+  { method: 'POST', authentication: 'genericCredentialType', genericAuthType: 'httpHeaderAuth', sendBody: true, specifyBody: 'json', options: { timeout: 30000 }, ...parameters },
+  { credentials: CRED.evolution, retryOnFail: true, maxTries: 2, waitBetweenTries: 3000, onError: 'continueRegularOutput', ...extra });
+const reenviar = (name, pos, cuerpo, nota) => node(name, 'n8n-nodes-base.httpRequest', 4.2, pos,
+  { method: 'POST', url: ATLAS_CLIENTES_URL, sendBody: true, specifyBody: 'json', jsonBody: cuerpo, options: { timeout: 15000 } }, { onError: 'continueRegularOutput', notes: nota });
+
+out('R4_ATLAS_equipo.json', {
+  name: 'R4 · ATLAS equipo (WhatsApp → agenda y tareas)',
+  nodes: [
+    node('POST /webhook/atlas-equipo', 'n8n-nodes-base.webhook', 2, [0, 0], { httpMethod: 'POST', path: 'atlas-equipo', responseMode: 'onReceived', options: {} },
+      { webhookId: uid('webhook:atlas-equipo'), notes: 'Poner ESTA URL como webhook de la instancia de Evolution (evento MESSAGES_UPSERT). Los mensajes de clientes se reenvían solos a ATLASR4.' }),
+    node('Leer mensaje', 'n8n-nodes-base.code', 2, [220, 0], { jsCode: AT_LEER }),
+    ifTrue('¿Mensaje de una persona?', [440, 0], '$json.valido === true'),
+    pgFn('Contexto (quién escribe)', [660, -60], 'r4_atlas', "{ op: 'contexto', telefono: $json.telefono }", { onError: 'continueRegularOutput', notes: 'Si la base de datos no responde, el mensaje sigue su camino al ATLAS de clientes: nadie se queda sin contestar.' }),
+    ifTrue('¿Es del equipo?', [880, -60], '($json.r || {}).equipo === true'),
+    evoNode('Evolution · confirmar mensaje', [880, -260], {
+      url: "={{ ($('Contexto (quién escribe)').first().json.r.wa || {}).url || $('Leer mensaje').first().json.server_url }}/chat/findMessages/{{ encodeURIComponent(($('Contexto (quién escribe)').first().json.r.wa || {}).instancia || $('Leer mensaje').first().json.instancia) }}",
+      jsonBody: "={{ JSON.stringify({ where: { key: { id: $('Leer mensaje').first().json.msg_id } } }) }}" },
+      { notes: 'Pregunta a Evolution (con su apikey) por el mensaje recibido. Sin esta confirmación no se apunta ni se anula nada.' }),
+    node('Comprobar mensaje', 'n8n-nodes-base.code', 2, [1100, -260], { jsCode: AT_CONFIRMAR }),
+    ifTrue('¿Mensaje confirmado?', [1100, -400], '$json.confirmado === true'),
+    node('Mensaje no confirmado: no se hace nada', 'n8n-nodes-base.noOp', 1, [1320, -460], {}, { notes: 'Evolution no reconoce ese mensaje para ese número (o no guarda los mensajes: DATABASE_SAVE_DATA_NEW_MESSAGE). No se contesta para no servir de altavoz a mensajes falsos.' }),
+    ifTrue('¿Es un audio?', [1100, -140], "$('Leer mensaje').first().json.es_audio === true"),
+    evoNode('Evolution · bajar audio', [1320, -260], {
+      url: "={{ $('Contexto (quién escribe)').first().json.r.wa.url || $('Leer mensaje').first().json.server_url }}/chat/getBase64FromMediaMessage/{{ encodeURIComponent($('Contexto (quién escribe)').first().json.r.wa.instancia || $('Leer mensaje').first().json.instancia) }}",
+      jsonBody: "={{ JSON.stringify({ message: { key: { id: $('Leer mensaje').first().json.msg_id } }, convertToMp4: false }) }}" }),
+    node('Audio a archivo', 'n8n-nodes-base.code', 2, [1540, -260], { jsCode: AT_AUDIO }),
+    ifTrue('¿Audio descargado?', [1760, -260], '!$json.sin_audio'),
+    node('Transcribir (OpenAI)', 'n8n-nodes-base.httpRequest', 4.2, [1980, -320], {
+      method: 'POST', url: 'https://api.openai.com/v1/audio/transcriptions', authentication: 'predefinedCredentialType', nodeCredentialType: 'openAiApi',
+      sendBody: true, contentType: 'multipart-form-data',
+      bodyParameters: { parameters: [{ parameterType: 'formBinaryData', name: 'file', inputDataFieldName: 'data' }, { name: 'model', value: 'whisper-1' }, { name: 'language', value: 'es' }] },
+      options: { timeout: 60000 }
+    }, { credentials: CRED.openai, onError: 'continueRegularOutput' }),
+    node('Preparar petición IA', 'n8n-nodes-base.code', 2, [2200, -140], { jsCode: AT_PREPARAR }),
+    ifTrue('¿Hay mensaje?', [2420, -140], '!$json.vacio'),
+    node('ATLAS · entender (OpenAI)', 'n8n-nodes-base.httpRequest', 4.2, [2640, -200], {
+      method: 'POST', url: 'https://api.openai.com/v1/chat/completions', authentication: 'predefinedCredentialType', nodeCredentialType: 'openAiApi',
+      sendBody: true, specifyBody: 'json', jsonBody: '={{ JSON.stringify($json.body) }}', options: { timeout: 45000 }
+    }, { credentials: CRED.openai, retryOnFail: true, maxTries: 2, waitBetweenTries: 3000, onError: 'continueRegularOutput' }),
+    node('Leer acción', 'n8n-nodes-base.code', 2, [2860, -200], { jsCode: AT_LEER_ACCION }),
+    node('Audio sin texto', 'n8n-nodes-base.code', 2, [2860, -40], { jsCode: "// audio que no se pudo bajar o transcribir: ATLAS contesta con la ayuda\nreturn [{ json: { telefono: $('Leer mensaje').first().json.telefono, accion: { tipo: 'ayuda' } } }];" }),
+    pgFn('Ejecutar (r4_atlas)', [3080, -140], 'r4_atlas', '{ telefono: $json.telefono, accion: $json.accion }', { onError: 'continueRegularOutput', notes: 'Si falla, la persona recibe «no he podido hacerlo ahora» en vez de silencio.' }),
+    node('Componer respuesta', 'n8n-nodes-base.code', 2, [3300, -140], { jsCode: AT_COMPONER }),
+    evoNode('Evolution · responder', [3520, -220], {
+      url: '={{ $json.url }}/message/sendText/{{ encodeURIComponent($json.instancia) }}', jsonBody: '={{ JSON.stringify({ number: $json.number, text: $json.text }) }}' }),
+    ifTrue('¿Mandar imagen?', [3520, -40], '!!$json.imagen'),
+    node('Plataforma · dibujar agenda', 'n8n-nodes-base.httpRequest', 4.2, [3740, -60], {
+      method: 'POST', url: '={{ $json.plataforma }}/api/agenda-img', authentication: 'genericCredentialType', genericAuthType: 'httpHeaderAuth',
+      sendBody: true, specifyBody: 'json', jsonBody: '={{ JSON.stringify($json.imagen) }}', options: { timeout: 20000 }
+    }, { credentials: CRED.r4key, onError: 'continueRegularOutput', notes: 'Misma credencial «R4 API key» (cabecera x-r4-key) con la que Vercel llama a n8n.' }),
+    ifTrue('¿Imagen lista?', [3960, -60], '$json.ok === true && !!$json.png'),
+    evoNode('Evolution · enviar imagen', [4180, -80], {
+      url: "={{ $('Componer respuesta').first().json.url }}/message/sendMedia/{{ encodeURIComponent($('Componer respuesta').first().json.instancia) }}",
+      jsonBody: "={{ JSON.stringify({ number: $('Componer respuesta').first().json.number, mediatype: 'image', mimetype: 'image/png', media: $json.png, fileName: 'agenda.png', caption: $('Componer respuesta').first().json.imagen.titulo }) }}" }),
+    reenviar('Reenviar a ATLAS clientes', [1100, 80], "={{ JSON.stringify($('Leer mensaje').first().json.original) }}",
+      'No es del equipo: lo atiende el ATLAS de clientes (flujo ATLASR4), con el mismo cuerpo que mandó Evolution.'),
+    reenviar('Reenviar lo demás a ATLAS clientes', [660, 120], '={{ JSON.stringify($json.original) }}',
+      'Lo que no es un mensaje de una persona (estados, grupos, mensajes propios) pasa igual que antes.')
+  ],
+  connections: link([
+    ['POST /webhook/atlas-equipo', 'Leer mensaje'],
+    ['Leer mensaje', '¿Mensaje de una persona?'],
+    ['¿Mensaje de una persona?', 'Contexto (quién escribe)', 0],
+    ['¿Mensaje de una persona?', 'Reenviar lo demás a ATLAS clientes', 1],
+    ['Contexto (quién escribe)', '¿Es del equipo?'],
+    ['¿Es del equipo?', 'Evolution · confirmar mensaje', 0],
+    ['Evolution · confirmar mensaje', 'Comprobar mensaje'],
+    ['Comprobar mensaje', '¿Mensaje confirmado?'],
+    ['¿Mensaje confirmado?', '¿Es un audio?', 0],
+    ['¿Mensaje confirmado?', 'Mensaje no confirmado: no se hace nada', 1],
+    ['¿Es del equipo?', 'Reenviar a ATLAS clientes', 1],
+    ['¿Es un audio?', 'Evolution · bajar audio', 0],
+    ['¿Es un audio?', 'Preparar petición IA', 1],
+    ['Evolution · bajar audio', 'Audio a archivo'],
+    ['Audio a archivo', '¿Audio descargado?'],
+    ['¿Audio descargado?', 'Transcribir (OpenAI)', 0],
+    ['¿Audio descargado?', 'Audio sin texto', 1],
+    ['Transcribir (OpenAI)', 'Preparar petición IA'],
+    ['Preparar petición IA', '¿Hay mensaje?'],
+    ['¿Hay mensaje?', 'ATLAS · entender (OpenAI)', 0],
+    ['¿Hay mensaje?', 'Audio sin texto', 1],
+    ['ATLAS · entender (OpenAI)', 'Leer acción'],
+    ['Leer acción', 'Ejecutar (r4_atlas)'],
+    ['Audio sin texto', 'Ejecutar (r4_atlas)'],
+    ['Ejecutar (r4_atlas)', 'Componer respuesta'],
+    ['Componer respuesta', 'Evolution · responder'],
+    ['Componer respuesta', '¿Mandar imagen?'],
+    ['¿Mandar imagen?', 'Plataforma · dibujar agenda', 0],
+    ['Plataforma · dibujar agenda', '¿Imagen lista?'],
+    ['¿Imagen lista?', 'Evolution · enviar imagen', 0]
+  ]),
+  settings,
   pinData: {}
 });

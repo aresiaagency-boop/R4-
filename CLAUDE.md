@@ -74,6 +74,19 @@ Portal «Entrar con Google» ─► /api/auth/google (state anti-CSRF) ─► Go
 - «Convertir» desde la previa = **fiel al archivo** (`presDesdeMed(m, fd, true)`: GG/BI/IVA del `~K`, si no solo PEM; documento neutro `docOpt.conv` sin membrete, validez, condiciones ni firmas). Los porcentajes de R4 solo al **Crear presupuesto**.
 - Lector BC3: expresiones tipo 3 con `R4XLS.expresion()` (sin `eval`), `~M` por posición y sin padre, cantidad = Σ líneas si falta total y rendimiento, precio = Σ `~D` si `~C` no lo trae; avisos si no cuadra. Excel descargado comprimido (`comprimirZip`).
 
+## Puesta en marcha v1.9 (21 notas de voz del 13 dic → `docs/NOTAS_VOZ_2026-12-13.md` · guía de arranque → `docs/PUESTA_EN_MARCHA.md`)
+
+- **Solicitudes de la entrada a la obra** (00 Mission Control, `public/agenda.js` → `R4.MC`): el recorrido es `oportunidades.etapa` — `nuevo` (por decidir) → `contactado` (aceptada, visita por agendar) → `visita` (`visita_at`) → `presupuesto` (pendiente = borrador · emitido = enviado) → `aceptado` | `perdido` (`motivo_perdida`, `rechazo_aviso`). Op `solicitud_estado {id, accion: aceptar|rechazar|reabrir}`. El presupuesto ligado (`presupuestos.oportunidad_id`) mueve la etapa solo (`presupuesto_set`, `presupuesto_estado`); el resumen de `r4_api` añade `pres_id/pres_codigo/pres_estado/pres_fecha/obra_id` a cada oportunidad.
+- **«No se acepta»**: plantilla `solicitud_rechazo_texto` (`{nombre}`, `{titulo}`) que se abre en el correo o WhatsApp de la persona (`mailto:` / `wa.me`). La plataforma no envía nada sola (el Gmail de R4 aún no está conectado en n8n).
+- **Agenda y tareas** (01 Mi jornada · pestañas Hoy · Agenda · Tareas de obra; `R4.A`): tablas `agenda` (tipo, inicio/fin, `usuario_email`, `oportunidad_id`, `origen` plataforma|whatsapp) y `obra_tareas`. Ops `agenda_set`, `agenda_estado`, `tarea_set`, `tarea_estado`, `tarea_del`. Permisos `ver_agenda`, `agenda` (todos menos colaborador y cliente), `agenda_todos` (Dirección y secretaría apuntan en la de otros), `tareas`. Una cita `visita` con `oportunidad_id` pasa la solicitud a «visita agendada»; anularla la devuelve y recuperarla la repone. Ligar una cita a una solicitud exige `crm`; una solicitud cerrada no se mueve por una cita. Las citas `personal` de otra persona se sirven como «Ocupado (personal)» (plataforma y WhatsApp), salvo a quien tiene `agenda_todos`.
+- **ATLAS equipo** (WhatsApp → agenda y tareas): flujo n8n «R4 · ATLAS equipo» (`n8n/R4_ATLAS_equipo.json`, webhook `atlas-equipo`). Evolution llama a ESTE webhook; `r4_atlas({op:'contexto', telefono})` decide por `usuarios.telefono` si es del equipo (`r4_tel_norm`: número completo, 9 cifras = España, sin repetir entre personas); si no —o si la BD no responde—, el cuerpo se reenvía tal cual a `/webhook/atlasr4` (ATLASR4 no se toca). **El webhook es público y el teléfono viene en el cuerpo**: antes de actuar, «Evolution · confirmar mensaje» (`/chat/findMessages`, con la apikey de n8n) comprueba que ese mensaje existe y es de ese número; sin confirmación no se hace nada (falla cerrado). El modelo SOLO traduce el mensaje a una acción (`n8n/atlas-equipo-prompt.mjs`, JSON estricto, `ATLAS_VERSION`); quien escribe y aplica permisos es `r4_atlas` (SQL). Audio: Evolution `getBase64FromMediaMessage` → OpenAI `whisper-1`.
+- **Imagen de la agenda**: `/api/agenda-img` (solo con `x-r4-key`, lo llama n8n) → `lib/png.js` (lienzo + PNG con `zlib`, sin dependencias) con la letra DejaVu ya dibujada en `lib/fuente-agenda.js` (se regenera con `scripts/fuente-agenda.py`).
+- **Obras por subcontrata**: `obras.ejecucion` (propia | subcontrata | mixta), `subcontrata`, `subcontrata_importe` (solo con permiso `costes`), `subcontrata_material`. Coste = mayor entre lo pactado y lo facturado (costes de categoría `subcontrata`); al pasar a `propia` se vacían nombre y pactado y solo cuenta lo ya facturado; avance = `avance_manual`, o facturado ÷ pactado, o jornadas. Color **violeta** (`--sub`); el naranja es solo «parada».
+- **Fechas**: `fecha_fin = coalesce(fecha_fin_manual, calculada)`; `obra_parar` / `obra_reanudar` (los laborables parados, `r4_dias_lab`, se suman al fin calculado, no al fin por contrato; al reanudar vuelve al estado que tenía, `parada_estado_previo`; la parada no puede ser anterior a la obra). Estado `planificada` = «pendiente de inicio»: con `fecha_inicio` está planificada; sin ella, «sin planificar» (aceptar un presupuesto ya no exige fecha).
+- **Planning**: barra por ejecutor (verde R4 · violeta subcontrata · las dos = mixta), rayado = pendiente de inicio, naranja = parada, cola roja = fuera de plazo. Tocar la barra → fechas, parar/reanudar. Asas `.gz` (el `.gh` es la cabecera): arrastrar con Pointer Events (`touch-action:none`) fija `fecha_fin_manual` o `fecha_inicio`.
+- **Presupuestos**: «Duplicar» abre una copia sin guardar con «Guardar copia» / «Cancelar y volver» (`ui.copiaDe`, `ui.volver`); documento **Para subcontrata** (`paraSub`: −20/−25/−30 % u otro sobre la base del cliente, opción solo mano de obra por `material_pct`; sin cliente, GG/BI ni la rebaja); **ampliación** = presupuesto `R4-26085-A1` (`ampliacion_de`) que, aceptado, añade una línea de extensión a la obra del original (no abre obra).
+- El arranque del front espera a `DOMContentLoaded`: antes un `setTimeout(0)` podía pintar sin los módulos cargados y dejar la app a medias.
+
 ## Stack
 
 | Capa | Tecnología | Dónde |
@@ -100,10 +113,12 @@ Portal «Entrar con Google» ─► /api/auth/google (state anti-CSRF) ─► Go
 
 ```bash
 npm test                      # pruebas sin red: sesión, CSRF, lista blanca, coherencia de flujos, schema
-npm run build:n8n             # regenera n8n/R4_*.json desde db/schema.sql y n8n/eco-prompt.mjs
+npm run build:n8n             # regenera n8n/R4_*.json desde db/schema.sql y n8n/*-prompt.mjs (ECO, documentos, ATLAS equipo)
 npm run eval                  # OPENAI_API_KEY=… evalúa ECO con eval/eco-extraccion.jsonl (umbral 90 %)
 npm run dev                   # servidor local tipo Vercel (R4_API_KEY, N8N_API_URL y GOOGLE_* o R4_PANEL_PASSWORD; MOCK_GOOGLE=1 simula Google)
-PGDATABASE=r4test npm run eval:acceso   # matriz de permisos por rol y operación (eval/acceso-roles.jsonl, 100 casos)
+PGDATABASE=r4test npm run eval:acceso   # matriz de permisos por rol y operación (eval/acceso-roles.jsonl, 186 casos)
+PGDATABASE=r4test npm run eval:atlas    # ATLAS equipo: respuestas de r4_atlas (27 casos) y, con OPENAI_API_KEY, lo que entiende el modelo (22 mensajes)
+python3 scripts/fuente-agenda.py        # regenera lib/fuente-agenda.js (letra de la imagen de la agenda; necesita Pillow + DejaVu)
 npm run eval:presupuestos     # importación de mediciones/libro (.xls, .xlsx, .bc3, pegado) · eval/presupuestos-importacion.jsonl · 100 %
 python3 scripts/fixtures-presupuestos.py   # regenera los Excel/BC3/PDF FICTICIOS de tests/fixtures (xlwt + openpyxl + reportlab)
 python3 scripts/libro-pdf.py libro.pdf /tmp/libro   # libro del COAATMCA en PDF → /tmp/libro.json + .xlsx (FUERA del repo)
@@ -121,7 +136,8 @@ psql -d r4test -f db/schema.sql && psql -d r4test -f db/test_flow.sql   # prueba
 - Front: todo texto dinámico pasa por `esc()`/`e2()`. Nada de `innerHTML` con datos sin escapar.
 - SQL: idempotente (`IF NOT EXISTS`, `CREATE OR REPLACE`, `ON CONFLICT`). Funciones con UN parámetro `jsonb`.
 - **Nunca** escribir dólar+número en `db/schema.sql` (ni en comentarios): n8n usa pg-promise y lo toma como parámetro.
-- Los JSON de `n8n/` NO se editan a mano: se editan `scripts/build-n8n.mjs`, `db/schema.sql` o `n8n/eco-prompt.mjs` y se regenera.
+- Los JSON de `n8n/` NO se editan a mano: se editan `scripts/build-n8n.mjs`, `db/schema.sql` o `n8n/*-prompt.mjs` y se regenera.
+- El prompt de ATLAS equipo tiene versión (`ATLAS_VERSION`). Cambiarlo = subir versión + `npm run eval:atlas` (con clave) + reimportar el flujo.
 - El prompt de ECO tiene versión (`ECO_VERSION`). Cambiarlo = subir versión + `npm run eval`.
 
 ## Archivos prohibidos
@@ -165,6 +181,7 @@ Ejecuciones paralelas: un `git worktree` por agente (`git worktree add ../r4-<ta
 - `eco-eval` · añadir un caso real y re-evaluar ECO.
 - `presupuestos-r4` · importar/diagnosticar presupuestos (Excel/BC3 de arquitecto, serie, base de partidas, documento R4).
 - `gestion-obras` · avance, fechas, costes, márgenes y portal del cliente.
+- `agenda-atlas` · agenda, tareas de obra y ATLAS del equipo por WhatsApp (flujo, prompt, imagen de la agenda, diagnóstico).
 
 ## Routines (automatizaciones previstas)
 
@@ -174,3 +191,5 @@ Ejecuciones paralelas: un `git worktree` por agente (`git worktree add ../r4-<ta
 | PR abierta en GitHub | Verifier: `npm test` + `npm run verify` sobre el preview de Vercel |
 | 07:00 Europe/Madrid | Digest a Dirección: mensajes de ayer, clientes nuevos, avisos fallidos |
 | Domingo 20:00 | `npm run eval` con los casos nuevos de la semana |
+| 07:30 laborables (previsto) | ATLAS manda a cada persona su «agenda de hoy» (texto + imagen) y sus tareas vencidas: `r4_atlas` `agenda_consultar` por cada `usuarios.telefono` |
+| Lunes 08:00 (previsto) | Aviso a Dirección: obras aceptadas sin planificar y solicitudes «por decidir» de más de 48 h |

@@ -123,3 +123,64 @@
 {"caso": "encargado·presupuesto_set·capitulos", "rol": "encargado", "estado": "activo", "op": "presupuesto_set", "extra": {"titulo": "Eval", "capitulos": [{"numero": "1", "lineas": []}]}, "esperado": "prohibido"}
 {"caso": "tecnico·partida_set·nueva_r4", "rol": "tecnico", "estado": "activo", "op": "partida_set", "extra": {"codigo": "EVAL-01", "descripcion": "Partida de evaluación"}, "esperado": "permitido"}
 {"caso": "comercial·partida_set·nueva_r4", "rol": "comercial", "estado": "activo", "op": "partida_set", "extra": {"codigo": "EVAL-01", "descripcion": "Partida de evaluación"}, "esperado": "prohibido"}
+{"caso": "direccion·agenda_set (la suya)", "rol": "direccion", "estado": "activo", "op": "agenda_set", "extra": {"titulo": "Visita de prueba", "tipo": "visita", "fecha": "2026-12-15", "hora": "09:30", "duracion_min": 60}, "esperado": "permitido"}
+{"caso": "tecnico·agenda_set (la suya)", "rol": "tecnico", "estado": "activo", "op": "agenda_set", "extra": {"titulo": "Visita de prueba", "tipo": "visita", "fecha": "2026-12-15", "hora": "09:30", "duracion_min": 60}, "esperado": "permitido"}
+{"caso": "comercial·agenda_set (la suya)", "rol": "comercial", "estado": "activo", "op": "agenda_set", "extra": {"titulo": "Visita de prueba", "tipo": "visita", "fecha": "2026-12-15", "hora": "09:30", "duracion_min": 60}, "esperado": "permitido"}
+{"caso": "administracion·agenda_set (la suya)", "rol": "administracion", "estado": "activo", "op": "agenda_set", "extra": {"titulo": "Visita de prueba", "tipo": "visita", "fecha": "2026-12-15", "hora": "09:30", "duracion_min": 60}, "esperado": "permitido"}
+{"caso": "encargado·agenda_set (la suya)", "rol": "encargado", "estado": "activo", "op": "agenda_set", "extra": {"titulo": "Visita de prueba", "tipo": "visita", "fecha": "2026-12-15", "hora": "09:30", "duracion_min": 60}, "esperado": "permitido"}
+{"caso": "colaborador·agenda_set (la suya)", "rol": "colaborador", "estado": "activo", "op": "agenda_set", "extra": {"titulo": "Visita de prueba", "tipo": "visita", "fecha": "2026-12-15", "hora": "09:30", "duracion_min": 60}, "esperado": "prohibido"}
+{"caso": "cliente·agenda_set (la suya)", "rol": "cliente", "estado": "activo", "op": "agenda_set", "extra": {"titulo": "Visita de prueba", "tipo": "visita", "fecha": "2026-12-15", "hora": "09:30", "duracion_min": 60}, "esperado": "prohibido"}
+{"caso": "direccion·agenda_set (la de otro)", "rol": "direccion", "estado": "activo", "op": "agenda_set", "extra": {"titulo": "Visita de prueba", "tipo": "visita", "fecha": "2026-12-15", "hora": "09:30", "duracion_min": 60, "usuario_email": "otro@r4.test"}, "esperado": "permitido"}
+{"caso": "tecnico·agenda_set (la de otro)", "rol": "tecnico", "estado": "activo", "op": "agenda_set", "extra": {"titulo": "Visita de prueba", "tipo": "visita", "fecha": "2026-12-15", "hora": "09:30", "duracion_min": 60, "usuario_email": "otro@r4.test"}, "esperado": "prohibido"}
+{"caso": "comercial·agenda_set (la de otro)", "rol": "comercial", "estado": "activo", "op": "agenda_set", "extra": {"titulo": "Visita de prueba", "tipo": "visita", "fecha": "2026-12-15", "hora": "09:30", "duracion_min": 60, "usuario_email": "otro@r4.test"}, "esperado": "prohibido"}
+{"caso": "administracion·agenda_set (la de otro)", "rol": "administracion", "estado": "activo", "op": "agenda_set", "extra": {"titulo": "Visita de prueba", "tipo": "visita", "fecha": "2026-12-15", "hora": "09:30", "duracion_min": 60, "usuario_email": "otro@r4.test"}, "esperado": "permitido"}
+{"caso": "encargado·agenda_set (la de otro)", "rol": "encargado", "estado": "activo", "op": "agenda_set", "extra": {"titulo": "Visita de prueba", "tipo": "visita", "fecha": "2026-12-15", "hora": "09:30", "duracion_min": 60, "usuario_email": "otro@r4.test"}, "esperado": "prohibido"}
+{"caso": "direccion·agenda_estado", "rol": "direccion", "estado": "activo", "op": "agenda_estado", "extra": {"id": 999999, "estado": "hecha"}, "esperado": "permitido"}
+{"caso": "encargado·agenda_estado", "rol": "encargado", "estado": "activo", "op": "agenda_estado", "extra": {"id": 999999, "estado": "hecha"}, "esperado": "permitido"}
+{"caso": "colaborador·agenda_estado", "rol": "colaborador", "estado": "activo", "op": "agenda_estado", "extra": {"id": 999999, "estado": "hecha"}, "esperado": "prohibido"}
+{"caso": "cliente·agenda_estado", "rol": "cliente", "estado": "activo", "op": "agenda_estado", "extra": {"id": 999999, "estado": "hecha"}, "esperado": "prohibido"}
+{"caso": "direccion·tarea_set", "rol": "direccion", "estado": "activo", "op": "tarea_set", "extra": {"texto": "Llevar dos borriquetas"}, "esperado": "permitido"}
+{"caso": "tecnico·tarea_set", "rol": "tecnico", "estado": "activo", "op": "tarea_set", "extra": {"texto": "Llevar dos borriquetas"}, "esperado": "permitido"}
+{"caso": "comercial·tarea_set", "rol": "comercial", "estado": "activo", "op": "tarea_set", "extra": {"texto": "Llevar dos borriquetas"}, "esperado": "prohibido"}
+{"caso": "administracion·tarea_set", "rol": "administracion", "estado": "activo", "op": "tarea_set", "extra": {"texto": "Llevar dos borriquetas"}, "esperado": "permitido"}
+{"caso": "encargado·tarea_set", "rol": "encargado", "estado": "activo", "op": "tarea_set", "extra": {"texto": "Llevar dos borriquetas"}, "esperado": "permitido"}
+{"caso": "colaborador·tarea_set", "rol": "colaborador", "estado": "activo", "op": "tarea_set", "extra": {"texto": "Llevar dos borriquetas"}, "esperado": "prohibido"}
+{"caso": "cliente·tarea_set", "rol": "cliente", "estado": "activo", "op": "tarea_set", "extra": {"texto": "Llevar dos borriquetas"}, "esperado": "prohibido"}
+{"caso": "tecnico·tarea_estado", "rol": "tecnico", "estado": "activo", "op": "tarea_estado", "extra": {"id": 999999, "estado": "hecha"}, "esperado": "permitido"}
+{"caso": "comercial·tarea_estado", "rol": "comercial", "estado": "activo", "op": "tarea_estado", "extra": {"id": 999999, "estado": "hecha"}, "esperado": "prohibido"}
+{"caso": "encargado·tarea_estado", "rol": "encargado", "estado": "activo", "op": "tarea_estado", "extra": {"id": 999999, "estado": "hecha"}, "esperado": "permitido"}
+{"caso": "colaborador·tarea_estado", "rol": "colaborador", "estado": "activo", "op": "tarea_estado", "extra": {"id": 999999, "estado": "hecha"}, "esperado": "prohibido"}
+{"caso": "administracion·tarea_del", "rol": "administracion", "estado": "activo", "op": "tarea_del", "extra": {"id": 999999}, "esperado": "permitido"}
+{"caso": "comercial·tarea_del", "rol": "comercial", "estado": "activo", "op": "tarea_del", "extra": {"id": 999999}, "esperado": "prohibido"}
+{"caso": "cliente·tarea_del", "rol": "cliente", "estado": "activo", "op": "tarea_del", "extra": {"id": 999999}, "esperado": "prohibido"}
+{"caso": "direccion·solicitud_estado", "rol": "direccion", "estado": "activo", "op": "solicitud_estado", "extra": {"id": 999999, "accion": "aceptar"}, "esperado": "permitido"}
+{"caso": "tecnico·solicitud_estado", "rol": "tecnico", "estado": "activo", "op": "solicitud_estado", "extra": {"id": 999999, "accion": "aceptar"}, "esperado": "permitido"}
+{"caso": "comercial·solicitud_estado", "rol": "comercial", "estado": "activo", "op": "solicitud_estado", "extra": {"id": 999999, "accion": "aceptar"}, "esperado": "permitido"}
+{"caso": "administracion·solicitud_estado", "rol": "administracion", "estado": "activo", "op": "solicitud_estado", "extra": {"id": 999999, "accion": "aceptar"}, "esperado": "permitido"}
+{"caso": "encargado·solicitud_estado", "rol": "encargado", "estado": "activo", "op": "solicitud_estado", "extra": {"id": 999999, "accion": "aceptar"}, "esperado": "prohibido"}
+{"caso": "colaborador·solicitud_estado", "rol": "colaborador", "estado": "activo", "op": "solicitud_estado", "extra": {"id": 999999, "accion": "aceptar"}, "esperado": "prohibido"}
+{"caso": "cliente·solicitud_estado", "rol": "cliente", "estado": "activo", "op": "solicitud_estado", "extra": {"id": 999999, "accion": "aceptar"}, "esperado": "prohibido"}
+{"caso": "direccion·obra_parar", "rol": "direccion", "estado": "activo", "op": "obra_parar", "extra": {"id": 999999, "motivo": "Falta material"}, "esperado": "permitido"}
+{"caso": "tecnico·obra_parar", "rol": "tecnico", "estado": "activo", "op": "obra_parar", "extra": {"id": 999999, "motivo": "Falta material"}, "esperado": "permitido"}
+{"caso": "comercial·obra_parar", "rol": "comercial", "estado": "activo", "op": "obra_parar", "extra": {"id": 999999, "motivo": "Falta material"}, "esperado": "prohibido"}
+{"caso": "administracion·obra_parar", "rol": "administracion", "estado": "activo", "op": "obra_parar", "extra": {"id": 999999, "motivo": "Falta material"}, "esperado": "permitido"}
+{"caso": "encargado·obra_parar", "rol": "encargado", "estado": "activo", "op": "obra_parar", "extra": {"id": 999999, "motivo": "Falta material"}, "esperado": "prohibido"}
+{"caso": "colaborador·obra_parar", "rol": "colaborador", "estado": "activo", "op": "obra_parar", "extra": {"id": 999999, "motivo": "Falta material"}, "esperado": "prohibido"}
+{"caso": "cliente·obra_parar", "rol": "cliente", "estado": "activo", "op": "obra_parar", "extra": {"id": 999999, "motivo": "Falta material"}, "esperado": "prohibido"}
+{"caso": "tecnico·obra_reanudar", "rol": "tecnico", "estado": "activo", "op": "obra_reanudar", "extra": {"id": 999999}, "esperado": "permitido"}
+{"caso": "comercial·obra_reanudar", "rol": "comercial", "estado": "activo", "op": "obra_reanudar", "extra": {"id": 999999}, "esperado": "prohibido"}
+{"caso": "encargado·obra_reanudar", "rol": "encargado", "estado": "activo", "op": "obra_reanudar", "extra": {"id": 999999}, "esperado": "prohibido"}
+{"caso": "colaborador·obra_reanudar", "rol": "colaborador", "estado": "activo", "op": "obra_reanudar", "extra": {"id": 999999}, "esperado": "prohibido"}
+{"caso": "direccion·usuario_set teléfono de otro", "rol": "direccion", "estado": "activo", "op": "usuario_set", "extra": {"email": "otro@r4.test", "telefono": "+34600000002"}, "esperado": "permitido"}
+{"caso": "tecnico·usuario_set teléfono de otro", "rol": "tecnico", "estado": "activo", "op": "usuario_set", "extra": {"email": "otro@r4.test", "telefono": "+34600000002"}, "esperado": "prohibido"}
+{"caso": "administracion·usuario_set teléfono de otro", "rol": "administracion", "estado": "activo", "op": "usuario_set", "extra": {"email": "otro@r4.test", "telefono": "+34600000002"}, "esperado": "prohibido"}
+{"caso": "encargado·usuario_set teléfono de otro", "rol": "encargado", "estado": "activo", "op": "usuario_set", "extra": {"email": "otro@r4.test", "telefono": "+34600000002"}, "esperado": "prohibido"}
+{"caso": "tecnico pendiente·agenda_set", "rol": "tecnico", "estado": "pendiente", "op": "agenda_set", "extra": {"titulo": "Visita de prueba", "tipo": "visita", "fecha": "2026-12-15", "hora": "09:30", "duracion_min": 60}, "esperado": "sin_acceso"}
+{"caso": "encargado pendiente·tarea_set", "rol": "encargado", "estado": "pendiente", "op": "tarea_set", "extra": {"texto": "x"}, "esperado": "sin_acceso"}
+{"caso": "tecnico bloqueado·agenda_set", "rol": "tecnico", "estado": "bloqueado", "op": "agenda_set", "extra": {"titulo": "Visita de prueba", "tipo": "visita", "fecha": "2026-12-15", "hora": "09:30", "duracion_min": 60}, "esperado": "sin_acceso"}
+{"caso": "encargado bloqueado·tarea_set", "rol": "encargado", "estado": "bloqueado", "op": "tarea_set", "extra": {"texto": "x"}, "esperado": "sin_acceso"}
+{"caso": "encargado·agenda_set ligada a una solicitud", "rol": "encargado", "estado": "activo", "op": "agenda_set", "extra": {"titulo": "Visita de una solicitud", "tipo": "visita", "fecha": "2026-12-15", "hora": "09:30", "oportunidad_id": 999999}, "esperado": "prohibido"}
+{"caso": "direccion·agenda_set ligada a una solicitud", "rol": "direccion", "estado": "activo", "op": "agenda_set", "extra": {"titulo": "Visita de una solicitud", "tipo": "visita", "fecha": "2026-12-15", "hora": "09:30", "oportunidad_id": 999999}, "esperado": "permitido"}
+{"caso": "tecnico·agenda_set ligada a una solicitud", "rol": "tecnico", "estado": "activo", "op": "agenda_set", "extra": {"titulo": "Visita de una solicitud", "tipo": "visita", "fecha": "2026-12-15", "hora": "09:30", "oportunidad_id": 999999}, "esperado": "permitido"}
+{"caso": "comercial·agenda_set ligada a una solicitud", "rol": "comercial", "estado": "activo", "op": "agenda_set", "extra": {"titulo": "Visita de una solicitud", "tipo": "visita", "fecha": "2026-12-15", "hora": "09:30", "oportunidad_id": 999999}, "esperado": "permitido"}
+{"caso": "administracion·agenda_set ligada a una solicitud", "rol": "administracion", "estado": "activo", "op": "agenda_set", "extra": {"titulo": "Visita de una solicitud", "tipo": "visita", "fecha": "2026-12-15", "hora": "09:30", "oportunidad_id": 999999}, "esperado": "permitido"}

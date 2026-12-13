@@ -34,23 +34,34 @@ function laborables(d, n) {
   return iso(x);
 }
 const siguienteLaborable = (d) => laborables(addDias(d, 1), 1);
+// laborables (lunes a viernes) desde a (incluido) hasta b (sin incluir): lo que una obra lleva parada
+function diasLab(a, b) { if (!a || !b || b <= a) return 0; let n = 0; for (let d = String(a).slice(0, 10); d < b && n < 3650; d = addDias(d, 1)) { const w = new Date(d + 'T12:00:00').getDay(); if (w !== 0 && w !== 6) n++; } return n; }
+const difDias = (a, b) => Math.round((new Date(String(b).slice(0, 10) + 'T12:00:00') - new Date(String(a).slice(0, 10) + 'T12:00:00')) / 864e5);
 const MATRIZ = {
   crm: ['direccion', 'tecnico', 'comercial', 'administracion'], ver_obras: ['direccion', 'tecnico', 'comercial', 'administracion', 'encargado', 'colaborador'],
   obras: ['direccion', 'tecnico', 'administracion'], partes: ['direccion', 'tecnico', 'administracion', 'encargado'],
   costes_obra: ['direccion', 'tecnico', 'administracion', 'encargado'], costes: ['direccion', 'administracion'], personal: ['direccion', 'administracion'],
   almacen: ['direccion', 'tecnico', 'administracion', 'encargado'], ver_presupuestos: ['direccion', 'tecnico', 'comercial', 'administracion'],
   presupuestos: ['direccion', 'tecnico', 'comercial'], precios: ['direccion', 'tecnico'], certificar: ['direccion', 'tecnico', 'administracion'],
-  aprobar: ['direccion'], facturar: ['direccion'], config: ['direccion'], accesos: ['direccion']
+  aprobar: ['direccion'], facturar: ['direccion'], config: ['direccion'], accesos: ['direccion'],
+  ver_agenda: ['direccion', 'tecnico', 'comercial', 'administracion', 'encargado'], agenda: ['direccion', 'tecnico', 'comercial', 'administracion', 'encargado'],
+  agenda_todos: ['direccion', 'administracion'], tareas: ['direccion', 'tecnico', 'administracion', 'encargado']
 };
 const perm = (k) => isLive() ? !!((D().permisos || {})[k]) : (MATRIZ[k] || []).includes(rolActual());
 const CAT = { material: 'Material', gasolina: 'Gasolina', mano_obra: 'Mano de obra', subcontrata: 'Subcontrata', alquiler: 'Alquiler', nomina_estructura: 'Nómina de estructura', seguro: 'Seguro', prevencion: 'Prevención de riesgos', oficina: 'Oficina', vehiculo: 'Vehículos', herramientas: 'Herramientas', otros: 'Otros' };
 const CAT_DIR = ['material', 'gasolina', 'subcontrata', 'alquiler', 'mano_obra', 'otros'];
 const CAT_IND = ['nomina_estructura', 'seguro', 'prevencion', 'oficina', 'vehiculo', 'herramientas', 'otros'];
-const EST_OBRA = { planificada: ['Planificada', 'info'], en_curso: ['En curso', 'ok'], parada: ['Parada', 'warn'], terminada: ['Terminada', ''], facturada: ['Facturada', 'acc'] };
+const EST_OBRA = { planificada: ['Pendiente de inicio', 'info'], en_curso: ['En curso', 'ok'], parada: ['Parada', 'warn'], terminada: ['Terminada', ''], facturada: ['Facturada', 'acc'] };
 const EST_CERT = { borrador: ['Borrador', ''], enviada: ['Enviada al cliente', 'info'], conforme: ['Conforme · por facturar', 'ok'], facturada: ['Facturada', 'acc'] };
 const EST_PRES = { borrador: ['Borrador', ''], enviado: ['Enviado', 'info'], aceptado: ['Aceptado · en Obras', 'ok'], rechazado: ['Rechazado', 'crit'] };
 const CATOP = { oficial: 'Oficial', peon: 'Peón', encargado: 'Encargado' };
-const ui = { obraId: null, obraTab: 'parte', soloCurso: true, costesTab: 'resumen', presId: null, draft: null, eqTab: 'accesos', parteFecha: hoyISO(), excel: null, ia: null, iaBusy: false, nuevaObra: false };
+// Quién ejecuta la obra (v1.9): verde = cuadrilla de R4 · violeta = subcontrata · las dos = mixta
+const EJEC = { propia: ['Cuadrilla R4', ''], subcontrata: ['Subcontrata', 'sub'], mixta: ['R4 + subcontrata', 'sub'] };
+const ejecPill = (o) => (o.ejecucion && o.ejecucion !== 'propia' ? `<span class="pill sub">${esc(o.ejecucion === 'mixta' ? 'R4 + ' : '')}${e2(o.subcontrata || 'Subcontrata')}</span>` : '');
+// Una obra aceptada que aún no ha empezado: «planificada» (tiene día de inicio) o «sin planificar»
+const pendInicio = (o) => o.estado === 'planificada';
+const planPill = (o) => !pendInicio(o) ? '' : o.fecha_inicio ? pill('Planificada · empieza ' + fmtDc(o.fecha_inicio), 'ok') : pill('Sin planificar', 'warn');
+const ui = { obraId: null, obraTab: 'parte', soloCurso: true, obrasFiltro: 'curso', jTab: 'hoy', planSel: null, planOff: 0, parar: null, costesTab: 'resumen', presId: null, draft: null, eqTab: 'accesos', parteFecha: hoyISO(), excel: null, ia: null, iaBusy: false, nuevaObra: false };
 const opts = (pairs, sel) => pairs.map(([v, t]) => `<option value="${e2(v)}" ${String(v) === String(sel ?? '') ? 'selected' : ''}>${esc(t)}</option>`).join('');
 const obraOpts = (sel, vacio = 'Sin obra (general)') => opts([['', vacio], ...(D().obras || []).map((o) => [o.id, o.codigo + ' · ' + o.titulo])], sel);
 const clienteOpts = (sel) => opts([['', 'Sin cliente'], ...R.clientesDe(D()).map((c) => [c.id, (c.nombre || c.empresa || 'Cliente') + (c.empresa && c.empresa !== c.nombre ? ' · ' + c.empresa : '')])], sel);
@@ -92,9 +103,18 @@ const DEMO = R.DEMO;
       lineas: [{ linea: 0, version: 0, importe: 9800, jornadas: 10, material: 2900, motivo: 'Presupuesto original' }],
       certificaciones: [{ id: 4, numero: 1, tipo: 'final', fecha: addDias(lunes, -6), importe: 9800, estado: 'conforme', conforme_por: 'Dirección (conformidad por teléfono)' }] }
   ];
+  DEMO.obras.push(
+    { id: 5, codigo: '40', titulo: 'Refuerzo de forjados en hotel', cliente_id: 3, ubicacion: 'Platja de Palma', estado: 'en_curso', fecha_inicio: addDias(lunes, -7), oficiales: 1, peones: 1, periodo_control: 'semanal', presupuesto_url: '', notas: 'R4 hace los refuerzos; la subcontrata, los recrecidos.', created_at: addDias(lunes, -12),
+      ejecucion: 'mixta', subcontrata: 'Estructuras Benjamín (ejemplo)', subcontrata_importe: 9000, subcontrata_material: false, fecha_fin_manual: addDias(lunes, 25),
+      lineas: [{ linea: 0, version: 0, importe: 38000, jornadas: 24, material: 9000, motivo: 'Presupuesto original' }], certificaciones: [] },
+    { id: 6, codigo: '41', titulo: 'Reparación de frentes de forjado', cliente_id: 1, ubicacion: 'Av. Argentina 41, Palma', estado: 'planificada', fecha_inicio: addDias(lunes, 21), oficiales: 0, peones: 0, periodo_control: 'semanal', presupuesto_url: '', notas: '', created_at: addDias(lunes, -2),
+      ejecucion: 'subcontrata', subcontrata: 'Rehabilitaciones Llevant (ejemplo)', subcontrata_importe: 14500, subcontrata_material: true, fecha_fin_manual: addDias(lunes, 46),
+      lineas: [{ linea: 0, version: 0, importe: 21000, jornadas: 0, material: 0, motivo: 'Presupuesto 41 aceptado' }], certificaciones: [] },
+    { id: 7, codigo: 'R4-26082', titulo: 'Reparación de cantos de forjado', cliente_id: 2, ubicacion: 'Llucmajor', estado: 'planificada', fecha_inicio: null, oficiales: 2, peones: 1, periodo_control: 'semanal', presupuesto_url: '', notas: '', created_at: addDias(lunes, -1),
+      lineas: [{ linea: 0, version: 0, importe: 12400, jornadas: 14, material: 3100, motivo: 'Presupuesto R4-26082 aceptado' }], certificaciones: [] });
   const partes = []; let pid = 1;
   const poner = (obra, desde, hasta, ops) => { for (let d = desde; d <= hasta; d = addDias(d, 1)) { const w = new Date(d + 'T12:00:00').getDay(); if (w === 0 || w === 6 || d > hoy) continue; ops.forEach((id) => partes.push({ id: pid++, obra_id: obra, fecha: d, operario_id: id, categoria: DEMO.operarios.find((o) => o.id === id).categoria, jornadas: 1 })); } };
-  poner(1, addDias(lunes, -14), addDias(hoy, -1), [1, 2, 4]); poner(2, addDias(lunes, -28), addDias(lunes, -10), [3, 5, 6]); poner(4, addDias(lunes, -42), addDias(lunes, -33), [3, 5]);
+  poner(1, addDias(lunes, -14), addDias(hoy, -1), [1, 2, 4]); poner(2, addDias(lunes, -28), addDias(lunes, -10), [3, 5, 6]); poner(4, addDias(lunes, -42), addDias(lunes, -33), [3, 5]); poner(5, addDias(lunes, -7), addDias(hoy, -1), [3, 5]);
   DEMO.partes = partes;
   DEMO.costes = [
     { id: 1, tipo: 'directo', categoria: 'material', obra_id: 1, concepto: 'Kit Mecanoviga 80 uds', proveedor: 'Mecanoviga', importe: 14500, fecha: addDias(lunes, -12), periodicidad: 'puntual', origen: 'pdf' },
@@ -102,6 +122,7 @@ const DEMO = R.DEMO;
     { id: 3, tipo: 'directo', categoria: 'gasolina', obra_id: 1, concepto: 'Tarjetas de combustible', proveedor: 'Estación de servicio', importe: 180, fecha: addDias(lunes, -2), periodicidad: 'puntual', origen: 'manual' },
     { id: 4, tipo: 'directo', categoria: 'material', obra_id: 2, concepto: 'Morteros de reparación y pasivador', proveedor: 'Sika', importe: 5200, fecha: addDias(lunes, -25), periodicidad: 'puntual', origen: 'pdf' },
     { id: 5, tipo: 'directo', categoria: 'material', obra_id: 4, concepto: 'Resinas de inyección', proveedor: 'Proveedor químico', importe: 2600, fecha: addDias(lunes, -40), periodicidad: 'puntual', origen: 'excel' },
+    { id: 12, tipo: 'directo', categoria: 'subcontrata', obra_id: 5, concepto: 'Certificación 1 · recrecidos planta 1', proveedor: 'Estructuras Benjamín (ejemplo)', importe: 3000, fecha: addDias(lunes, -2), periodicidad: 'puntual', origen: 'pdf' },
     { id: 6, tipo: 'indirecto', categoria: 'seguro', obra_id: null, concepto: 'Seguro de responsabilidad civil', proveedor: 'Aseguradora', importe: 1200, fecha: addDias(lunes, -60), periodicidad: 'anual', origen: 'excel' },
     { id: 7, tipo: 'indirecto', categoria: 'seguro', obra_id: null, concepto: 'Seguro de convenio', proveedor: 'Aseguradora', importe: 900, fecha: addDias(lunes, -60), periodicidad: 'anual', origen: 'excel' },
     { id: 8, tipo: 'indirecto', categoria: 'prevencion', obra_id: null, concepto: 'Empresa de prevención de riesgos', proveedor: 'SPA', importe: 1000, fecha: addDias(lunes, -60), periodicidad: 'anual', origen: 'excel' },
@@ -226,14 +247,24 @@ function recalcDemo() {
     const cs = d.costes.filter((c) => c.tipo === 'directo' && c.obra_id === o.id);
     o.coste_material = cs.filter((c) => c.categoria === 'material').reduce((a, c) => a + num(c.importe), 0);
     o.coste_gasolina = cs.filter((c) => c.categoria === 'gasolina').reduce((a, c) => a + num(c.importe), 0);
-    o.coste_directo = Math.round((o.coste_mo + cs.reduce((a, c) => a + num(c.importe), 0)) * 100) / 100;
+    // subcontrata (v1.9): cuesta lo pactado o, si ya ha facturado más, lo facturado
+    o.ejecucion = o.ejecucion || 'propia'; o.subcontrata_material = !!o.subcontrata_material;
+    o.subcontrata_facturado = cs.filter((c) => c.categoria === 'subcontrata').reduce((a, c) => a + num(c.importe), 0);
+    o.coste_subcontrata = (o.ejecucion || 'propia') === 'propia' ? o.subcontrata_facturado : Math.max(num(o.subcontrata_importe), o.subcontrata_facturado);
+    o.coste_directo = Math.round((o.coste_mo + o.coste_subcontrata + cs.filter((c) => c.categoria !== 'subcontrata').reduce((a, c) => a + num(c.importe), 0)) * 100) / 100;
     o.margen_directo = o.importe > 0 ? Math.round((o.importe - o.coste_directo) * 1000 / o.importe) / 10 : null;
     const cuadrilla = Math.max(1, num(o.oficiales) + num(o.peones));
-    o.avance = o.jornadas_presupuesto > 0 ? Math.round(o.jornadas_registradas * 1000 / o.jornadas_presupuesto) / 10 : 0;
-    o.dias_previstos = Math.ceil(o.jornadas_presupuesto / cuadrilla);
-    o.fecha_fin = laborables(o.fecha_inicio, o.jornadas_presupuesto / cuadrilla);
+    o.avance = o.avance_manual != null && o.avance_manual !== '' ? num(o.avance_manual)
+      : o.ejecucion === 'subcontrata' ? (num(o.subcontrata_importe) > 0 ? Math.min(100, Math.round(o.subcontrata_facturado * 1000 / num(o.subcontrata_importe)) / 10) : 0)
+      : o.jornadas_presupuesto > 0 ? Math.round(o.jornadas_registradas * 1000 / o.jornadas_presupuesto) / 10 : 0;
+    // paradas: los laborables parados (los ya reanudados + la parada en marcha) corren el fin calculado
+    o._parada = num(o._parada); o.dias_parada = o._parada + (o.estado === 'parada' && o.parada_desde ? diasLab(o.parada_desde, hoy) : 0);
+    o.dias_previstos = Math.ceil(o.jornadas_presupuesto / cuadrilla) + o.dias_parada;
+    o.fecha_fin_calculada = laborables(o.fecha_inicio, o.dias_previstos);
+    o.fecha_fin = o.fecha_fin_manual || o.fecha_fin_calculada;
     const lim = { diario: 1, quincenal: 14 }[o.periodo_control] || 7;
-    o.control_pendiente = o.estado === 'en_curso' && (!o.ultimo_parte || o.ultimo_parte < addDias(hoy, -lim));
+    o.control_pendiente = o.estado === 'en_curso' && o.ejecucion !== 'subcontrata' && (!o.ultimo_parte || o.ultimo_parte < addDias(hoy, -lim));
+    o.tareas_pendientes = (d.tareas || []).filter((t) => t.obra_id === o.id && t.estado === 'pendiente').length;
     o.certificado = (o.certificaciones || []).filter((c) => ['conforme', 'facturada'].includes(c.estado)).reduce((a, c) => a + num(c.importe), 0);
     const c = (R.clientesDe(d).find((x) => String(x.id) === String(o.cliente_id)) || {}); o.cliente_nombre = c.nombre; o.cliente_empresa = c.empresa;
   });
@@ -257,16 +288,29 @@ function recalcDemo() {
 }
 let nid = 1000;
 recalcDemo();
-R.G = { perm, num, n1, numES, cantidad, opts, clienteOpts, segs, hoyISO, addDias, fmtD, fmtDc, obraDe, EST_PRES, totalesPres, lineasDe, serieSiguiente, recalcDemo, vacio, ir: (h) => (location.hash === h ? render() : (location.hash = h)), nid: () => nid++ };
+R.G = { perm, num, n1, pc, numES, cantidad, opts, clienteOpts, obraOpts, segs, hoyISO, addDias, fmtD, fmtDc, obraDe, EST_PRES, EST_OBRA, totalesPres, lineasDe, serieSiguiente, recalcDemo, vacio, ui, cuad,
+  laborables, diasLab, difDias, ejecPill, planPill, pendInicio, iso, ir: (h) => (location.hash === h ? render() : (location.hash = h)), nid: () => nid++ };
 R.demoHooks.push((p, d) => {
   const quien = rolNom(rolActual());
   const ok = (r) => { recalcDemo(); return r || {}; };
   switch (p.op) {
     case 'operario_set': if (p.id) Object.assign(d.operarios.find((o) => o.id === Number(p.id)) || {}, { nombre: p.nombre || undefined, categoria: p.categoria, coste_mensual: p.coste_mensual === '' ? null : Number(p.coste_mensual) });
       else d.operarios.push({ id: nid++, nombre: p.nombre, categoria: p.categoria || 'oficial', coste_mensual: p.coste_mensual ? Number(p.coste_mensual) : null, activo: true }); return ok();
-    case 'obra_set': if (p.id) { const o = d.obras.find((x) => x.id === Number(p.id)); Object.assign(o, Object.fromEntries(Object.entries(p).filter(([k]) => !['op', 'id', 'importe', 'jornadas', 'material'].includes(k)))); o.oficiales = num(o.oficiales); o.peones = num(o.peones); }
-      else d.obras.push({ id: nid++, codigo: p.codigo, titulo: p.titulo, cliente_id: p.cliente_id ? Number(p.cliente_id) : null, ubicacion: p.ubicacion, estado: p.estado || 'planificada', fecha_inicio: p.fecha_inicio || null, oficiales: num(p.oficiales || 2), peones: num(p.peones || 1), periodo_control: p.periodo_control || 'semanal', presupuesto_url: p.presupuesto_url || '', notas: p.notas || '', certificaciones: [], lineas: [{ linea: 0, version: 0, importe: num(p.importe), jornadas: num(p.jornadas), material: num(p.material), motivo: 'Presupuesto original' }] });
+    case 'obra_set': if (p.id) { const o = d.obras.find((x) => x.id === Number(p.id));
+        if (p.estado && p.estado !== o.estado) { if (p.estado === 'parada') { o.parada_desde = hoyISO(); o._previo = o.estado; } else if (o.estado === 'parada') { o._parada = num(o._parada) + diasLab(o.parada_desde, hoyISO()); o.parada_desde = null; o.parada_motivo = null; o._previo = null; } }
+        Object.assign(o, Object.fromEntries(Object.entries(p).filter(([k]) => !['op', 'id', 'importe', 'jornadas', 'material'].includes(k)))); o.oficiales = num(o.oficiales); o.peones = num(o.peones);
+        ['fecha_fin_manual', 'avance_manual', 'subcontrata_importe'].forEach((k) => { if (o[k] === '') o[k] = null; else if (k !== 'fecha_fin_manual' && o[k] != null) o[k] = num(numES(o[k])); });
+        if (o.ejecucion === 'propia') Object.assign(o, { subcontrata: '', subcontrata_importe: null, subcontrata_material: false });   // como en la BD: no queda lo pactado con la subcontrata
+        if (o.fecha_fin_manual && o.fecha_inicio && o.fecha_fin_manual < o.fecha_inicio) { o.fecha_fin_manual = null; recalcDemo(); return { ok: false, error: 'la fecha de fin no puede ser anterior al inicio' }; } }
+      else d.obras.push({ id: nid++, codigo: p.codigo, titulo: p.titulo, cliente_id: p.cliente_id ? Number(p.cliente_id) : null, ubicacion: p.ubicacion, estado: p.estado || 'planificada', fecha_inicio: p.fecha_inicio || null, oficiales: num(p.oficiales ?? 2), peones: num(p.peones ?? 1), periodo_control: p.periodo_control || 'semanal', presupuesto_url: p.presupuesto_url || '', notas: p.notas || '', certificaciones: [],
+        ejecucion: p.ejecucion || 'propia', subcontrata: p.subcontrata || '', subcontrata_importe: p.subcontrata_importe ? num(numES(p.subcontrata_importe)) : null, subcontrata_material: !!p.subcontrata_material, fecha_fin_manual: p.fecha_fin_manual || null, lineas: [{ linea: 0, version: 0, importe: num(p.importe), jornadas: num(p.jornadas), material: num(p.material), motivo: 'Presupuesto original' }] });
       return ok();
+    case 'obra_parar': { const o = d.obras.find((x) => x.id === Number(p.id)); if (!o || !['en_curso', 'planificada'].includes(o.estado)) return { ok: false, error: 'solo se para una obra en curso o pendiente de inicio' };
+      if (p.fecha && p.fecha < [o.fecha_inicio || hoyISO(), String(o.created_at || hoyISO()).slice(0, 10)].sort()[0]) return { ok: false, error: 'la parada no puede ser anterior al inicio de la obra' };
+      Object.assign(o, { _previo: o.estado, estado: 'parada', parada_desde: p.fecha || hoyISO(), parada_motivo: p.motivo || null }); return ok(); }
+    case 'obra_reanudar': { const o = d.obras.find((x) => x.id === Number(p.id)); if (!o || o.estado !== 'parada') return { ok: false, error: 'la obra no está parada' };
+      const n = diasLab(o.parada_desde, hoyISO()); o._parada = num(o._parada) + n; o.parada_desde = null; o.parada_motivo = null;
+      o.estado = ['en_curso', 'planificada'].includes(o._previo) ? o._previo : d.partes.some((x) => x.obra_id === o.id) || (o.fecha_inicio && o.fecha_inicio <= hoyISO()) ? 'en_curso' : 'planificada'; o._previo = null; return ok({ dias: n, estado: o.estado }); }
     case 'obra_version': { const o = d.obras.find((x) => x.id === Number(p.obra_id)); const lin = p.linea === 'nueva' ? Math.max(0, ...o.lineas.map((l) => l.linea)) + 1 : Number(p.linea || 0);
       const prev = o.lineas.find((l) => l.linea === lin); o.lineas = o.lineas.filter((l) => l.linea !== lin); o.lineas.push({ linea: lin, version: prev ? prev.version + 1 : 0, importe: num(p.importe), jornadas: num(p.jornadas), material: num(p.material), motivo: p.motivo }); return ok({ linea: lin }); }
     case 'parte_set': d.partes = d.partes.filter((x) => !(x.obra_id === Number(p.obra_id) && x.fecha === p.fecha));
@@ -283,8 +327,13 @@ R.demoHooks.push((p, d) => {
       return ok({ stock: a.stock, aviso: a.stock < 0 ? 'stock negativo: falta registrar una entrada' : null }); }
     case 'cert_set': { const o = d.obras.find((x) => x.id === Number(p.obra_id)); o.certificaciones.push({ id: nid++, numero: o.certificaciones.length + 1, tipo: p.tipo || 'parcial', fecha: p.fecha || hoyISO(), importe: num(p.importe), estado: 'borrador', notas: p.notas }); return ok(); }
     case 'cert_estado': case 'cert_conforme': { for (const o of d.obras) { const c = o.certificaciones.find((x) => x.id === Number(p.id)); if (c) { c.estado = p.estado || 'conforme'; if (c.estado === 'conforme') c.conforme_por = p.op === 'cert_conforme' ? 'Cliente (portal)' : 'Dirección'; if (c.tipo === 'final' && c.estado === 'conforme') o.estado = 'terminada'; if (c.tipo === 'final' && c.estado === 'facturada') o.estado = 'facturada'; } } return ok(); }
-    case 'presupuesto_estado': { const x = d.presupuestos.find((y) => y.id === Number(p.id)); x.estado = p.estado;
-      if (p.estado === 'aceptado') { const t = totalesPres(x); const id = nid++; x.obra_id = id; d.obras.push({ id, codigo: x.codigo, titulo: x.titulo, cliente_id: x.cliente_id, ubicacion: x.ubicacion, estado: 'planificada', fecha_inicio: p.fecha_inicio || null, oficiales: 2, peones: 1, periodo_control: 'semanal', presupuesto_url: '', notas: '', certificaciones: [], lineas: [{ linea: 0, version: 0, importe: t.total, jornadas: t.jornadas, material: t.material, motivo: 'Presupuesto ' + x.codigo + ' aceptado' }] }); x.obra_id = id; }
+    case 'presupuesto_estado': { const x = d.presupuestos.find((y) => y.id === Number(p.id)), antes = x.estado; x.estado = p.estado;
+      const op = x.oportunidad_id && !x.ampliacion_de ? (d.oportunidades || []).find((y) => y.id === Number(x.oportunidad_id)) : null;
+      if (op) { if (p.estado === 'rechazado') Object.assign(op, { etapa: 'perdido', motivo_perdida: 'Presupuesto ' + x.codigo + ' no aceptado' }); else if (p.estado === 'aceptado') { op.etapa = 'aceptado'; op.importe = totalesPres(x).total; } else Object.assign(op, { etapa: 'presupuesto', motivo_perdida: null }); }
+      if (p.estado === 'aceptado' && x.ampliacion_de) { const orig = d.presupuestos.find((y) => y.id === Number(x.ampliacion_de)), o = orig && d.obras.find((y) => y.id === orig.obra_id); if (!o) { x.estado = 'enviado'; return { ok: false, error: 'el presupuesto original no tiene obra abierta' }; }
+        if (!totalesPres(x).total) { x.estado = antes; return { ok: false, error: 'la ampliación no tiene importe: añade sus partidas con precio antes de aceptarla' }; }
+        const t = totalesPres(x), lin = Math.max(0, ...o.lineas.map((l) => l.linea)) + 1; o.lineas.push({ linea: lin, version: 0, importe: t.total, jornadas: t.jornadas, material: t.material, motivo: 'Ampliación ' + x.codigo + ' · ' + x.titulo }); x.obra_id = o.id; return ok({ obra_id: o.id, ampliacion: true, linea: lin }); }
+      if (p.estado === 'aceptado') { const t = totalesPres(x); const id = nid++; x.obra_id = id; if (op) op.obra_id = id; d.obras.push({ id, codigo: x.codigo, titulo: x.titulo, cliente_id: x.cliente_id, ubicacion: x.ubicacion, estado: 'planificada', fecha_inicio: p.fecha_inicio || null, oficiales: 2, peones: 1, periodo_control: 'semanal', presupuesto_url: '', notas: '', certificaciones: [], lineas: [{ linea: 0, version: 0, importe: t.total, jornadas: t.jornadas, material: t.material, motivo: 'Presupuesto ' + x.codigo + ' aceptado' }] }); x.obra_id = id; }
       return ok({ obra_id: x.obra_id }); }
     default: return undefined;
   }
@@ -304,7 +353,13 @@ Object.assign(INFO, {
 
 /* ---------- 01 Mi jornada ---------- */
 views['mi-jornada'] = () => {
-  const d = D(), obras = d.obras || [], hoy = hoyISO(), rol = rolActual();
+  const A = R.A, tabs = [['hoy', 'Hoy'], A && perm('ver_agenda') ? ['agenda', 'Agenda'] : null, A && perm('ver_obras') && rolActual() !== 'colaborador' ? ['tareas', 'Tareas de obra'] : null].filter(Boolean);
+  if (!tabs.some((t) => t[0] === ui.jTab)) ui.jTab = 'hoy';
+  const barra = tabs.length > 1 ? `<div class="seg-wrap">${segs('j-tab', ui.jTab, tabs)}</div>` : '';
+  return `${liveBanner()}${barra}${ui.jTab === 'agenda' ? A.vistaAgenda() : ui.jTab === 'tareas' ? A.vistaTareas() : jornadaHoy()}`;
+};
+function jornadaHoy() {
+  const d = D(), obras = d.obras || [], hoy = hoyISO(), rol = rolActual(), A = R.A;
   const enCurso = obras.filter((o) => o.estado === 'en_curso');
   const conParteHoy = new Set((d.partes || []).filter((p) => String(p.fecha).slice(0, 10) === hoy).map((p) => p.obra_id));
   const t = [];
@@ -322,32 +377,39 @@ views['mi-jornada'] = () => {
     perm('costes_obra') && ['data-go="#costes" data-costes-tab-go="ingesta"', 'Factura de material', 'Formulario, Excel, PDF o foto'],
     perm('almacen') && ['data-go="#almacen"', 'Salida de almacén', 'Material a obra sin factura'],
     perm('presupuestos') && ['data-go-pres="nuevo"', 'Nuevo presupuesto', 'Serie R4 · base de partidas o mediciones del arquitecto'],
+    A && perm('agenda') && ['data-ag-nueva', 'Nueva cita', 'Visita, reunión u obra en la agenda'],
     ['data-go="#planning"', 'Planning', 'Cuándo queda libre cada cuadrilla']
   ].filter(Boolean);
-  return `${liveBanner()}
+  // v1.9: obras aceptadas sin planificar, tareas de obra que vencen y visitas por agendar
+  if (perm('obras')) obras.filter((o) => pendInicio(o) && !o.fecha_inicio).forEach((o) => t.unshift(['warn', `Planificar la obra ${o.codigo}`, o.titulo + ' · aceptada y sin día de inicio', 'data-go="#planning"', 'Planificar']));
+  if (perm('tareas')) (d.tareas || []).filter((x) => x.estado === 'pendiente' && x.fecha_limite && String(x.fecha_limite).slice(0, 10) <= hoy).forEach((x) => { const o = obraDe(x.obra_id); t.push([String(x.fecha_limite).slice(0, 10) < hoy ? 'crit' : 'warn', x.texto, (o ? 'Obra ' + o.codigo + ' · ' : '') + (String(x.fecha_limite).slice(0, 10) < hoy ? 'vencía el ' + fmtD(x.fecha_limite) : 'para hoy'), 'data-j-tab="tareas"', 'Tareas']); });
+  return `
   <section class="panel jornada-hola"><div class="body"><div><span class="small muted">${new Date().toLocaleDateString('es-ES', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'Europe/Madrid' })}</span>
     <h2>Hola${u.nombre ? ', ' + e2(String(u.nombre).split(' ')[0]) : ''}</h2><p class="muted" style="margin:0">${esc(rolNom(rol))} · ${t.length ? t.length + ' tarea' + (t.length > 1 ? 's' : '') + ' pendientes' : 'todo al día'}</p></div>
     <div class="jornada-acc">${acciones.map(([a, tt, s]) => `<button class="btn tile" type="button" ${a}><b>${esc(tt)}</b><span>${esc(s)}</span></button>`).join('')}</div></div></section>
   <div class="grid g-3-1">
     ${panel('Tareas de hoy', t.length ? `<ul class="tareas">${t.map(([l, tt, s, a, b]) => `<li class="${l}"><span class="st ${l === 'ok' ? 'done' : 'now'}"></span><span><b>${esc(tt)}</b><span class="muted small" style="display:block">${esc(s)}</span></span><button class="btn" type="button" ${a}>${esc(b)}</button></li>`).join('')}</ul>` : vacio('No hay nada pendiente. Buen trabajo.'), srcTag(isLive()))}
-    ${panel('Obras en curso', enCurso.length ? `<ul class="obras-mini">${enCurso.map((o) => `<li><button type="button" data-go-obra="${o.id}"><span class="codigo">${e2(o.codigo)}</span><span><b>${e2(o.titulo)}</b><span class="muted small" style="display:block">Fin previsto ${fmtD(o.fecha_fin)}${o.control_pendiente ? ' · control pendiente' : ''}</span>${R.prog(num(o.avance), num(o.avance) > 100 ? 'crit' : '')}</span></button></li>`).join('')}</ul>` : vacio('Sin obras en curso.'))}
+    <div class="col-apilada">${A && perm('ver_agenda') ? A.agendaHoyPanel(true) : ''}
+    ${panel('Obras en curso', enCurso.length ? `<ul class="obras-mini">${enCurso.map((o) => `<li><button type="button" data-go-obra="${o.id}"><span class="codigo">${e2(o.codigo)}</span><span><b>${e2(o.titulo)}</b><span class="muted small" style="display:block">Fin previsto ${fmtD(o.fecha_fin)}${o.control_pendiente ? ' · control pendiente' : ''}</span>${R.prog(num(o.avance), num(o.avance) > 100 ? 'crit' : '')}</span></button></li>`).join('')}</ul>` : vacio('Sin obras en curso.'))}</div>
   </div>`;
-};
+}
 
 /* ---------- 05 Obras ---------- */
 function filaObra(o) {
   const e = EST_OBRA[o.estado] || [o.estado, ''];
-  return `<button class="crm-row obra-row" type="button" role="option" aria-selected="${String(o.id) === String(ui.obraId)}" data-obra="${o.id}"><span class="codigo">${e2(o.codigo)}</span><span style="min-width:0"><span class="nm">${e2(o.titulo)}</span><span class="sb">${e2([o.cliente_nombre || o.cliente_empresa, o.ubicacion].filter(Boolean).join(' · ') || '—')}</span></span><span class="obra-st">${pill(e[0], e[1])}<span class="small muted">${pc(o.avance)}</span></span></button>`;
+  const sub = pendInicio(o) ? (o.fecha_inicio ? 'empieza ' + fmtDc(o.fecha_inicio) : 'sin planificar') : pc(o.avance);
+  return `<button class="crm-row obra-row ${o.ejecucion && o.ejecucion !== 'propia' ? 'ej-' + e2(o.ejecucion) : ''}" type="button" role="option" aria-selected="${String(o.id) === String(ui.obraId)}" data-obra="${o.id}"><span class="codigo">${e2(o.codigo)}</span><span style="min-width:0"><span class="nm">${e2(o.titulo)}</span><span class="sb">${e2([o.cliente_nombre || o.cliente_empresa, o.ubicacion].filter(Boolean).join(' · ') || '—')}${o.ejecucion && o.ejecucion !== 'propia' ? ' · <b class="txt-sub">' + e2(o.ejecucion === 'mixta' ? 'R4 + ' : '') + e2(o.subcontrata || 'subcontrata') + '</b>' : ''}</span></span><span class="obra-st">${pill(e[0], e[1])}<span class="small muted">${esc(sub)}</span></span></button>`;
 }
 views.obras = () => {
   const d = D(), todas = d.obras || [];
-  const lista = ui.soloCurso ? todas.filter((o) => !['terminada', 'facturada'].includes(o.estado)) : todas;
+  const lista = ui.obrasFiltro === 'pend' ? todas.filter(pendInicio) : ui.obrasFiltro === 'curso' ? todas.filter((o) => !['terminada', 'facturada'].includes(o.estado)) : todas;
+  const nPend = todas.filter(pendInicio).length;
   if (!ui.nuevaObra && (!ui.obraId || !obraDe(ui.obraId))) ui.obraId = (lista[0] || todas[0] || {}).id || null;
   const o = obraDe(ui.obraId);
   return `${liveBanner()}
   <div class="crm-shell obras-shell">
     <section class="panel crm-list"><header><h2>Obras</h2><div class="meta">${perm('obras') ? '<button class="btn primary" type="button" data-obra-nueva>+ Nueva obra</button>' : ''}</div></header><div class="body flush">
-      <div class="seg-wrap">${segs('obras-filtro', ui.soloCurso ? 'curso' : 'todas', [['curso', 'Activas'], ['todas', 'Todas']])}</div>
+      <div class="seg-wrap">${segs('obras-filtro', ui.obrasFiltro, [['curso', 'Activas'], ['pend', 'Pendientes de inicio' + (nPend ? ' · ' + nPend : '')], ['todas', 'Todas']])}</div>
       <div role="listbox" aria-label="Obras">${lista.length ? lista.map(filaObra).join('') : `<p class="muted" style="padding:16px">${perm('obras') ? 'Sin obras. Pulsa «+ Nueva obra» o acepta un presupuesto.' : 'Sin obras.'}</p>`}</div>
     </div></section>
     <div id="ficha-obra">${ui.nuevaObra ? formObra(null) : o ? fichaObra(o) : panel('Ficha de obra', vacio('Elige una obra.'))}</div>
@@ -357,16 +419,24 @@ function fichaObra(o) {
   const e = EST_OBRA[o.estado] || [o.estado, ''], costes = 'margen_directo' in o, ci = pctCI();
   const real = costes && o.margen_directo != null && ci != null ? o.margen_directo - ci : null;
   const obj = num((D().kpis_costes || {}).objetivo_beneficio || 20);
-  const tabs = [['parte', 'Parte diario'], ['pres', 'Presupuesto y mods'], ['costes', 'Costes'], ['cert', 'Certificaciones'], ['datos', 'Datos']];
-  const cuerpo = { parte: tabParte, pres: tabPres, costes: tabCostesObra, cert: tabCerts, datos: () => formObra(o) }[ui.obraTab] || tabParte;
+  const tabs = [['parte', 'Parte diario'], ['pres', 'Presupuesto y ampliaciones'], ['costes', 'Costes'], ['cert', 'Certificaciones'], R.A ? ['tareas', 'Tareas' + (num(o.tareas_pendientes) ? ' · ' + num(o.tareas_pendientes) : '')] : null, ['datos', 'Datos']].filter(Boolean);
+  const cuerpo = { parte: tabParte, pres: tabPres, costes: tabCostesObra, cert: tabCerts, tareas: () => R.A.tareasObra(o), datos: () => formObra(o) }[ui.obraTab] || tabParte;
+  // v1.9: parar / reanudar (el planning la pinta en naranja y el fin calculado se va corriendo)
+  const parando = ui.parar === o.id;
+  const btnParar = !perm('obras') ? '' : o.estado === 'parada' ? `<button class="btn primary" type="button" data-obra-reanudar="${o.id}" ${live.busy ? 'disabled' : ''}>Reanudar obra</button>`
+    : ['en_curso', 'planificada'].includes(o.estado) ? `<button class="btn" type="button" data-obra-parar="${o.id}" aria-expanded="${parando}">Parar obra</button>` : '';
+  const finTxt = o.fecha_fin_manual ? `Fin por contrato${o.fecha_fin_calculada && o.jornadas_presupuesto > 0 ? ' · por jornadas saldría el ' + fmtDc(o.fecha_fin_calculada) : ''}`
+    : `${o.dias_previstos || 0} días laborables · ${o.ejecucion === 'subcontrata' ? 'subcontrata' : cuad(o)}${num(o.dias_parada) ? ' · incluye ' + num(o.dias_parada) + ' de parada' : ''}`;
   return `<section class="panel"><div class="body obra-hero">
       <div class="obra-cab"><span class="codigo xl">${e2(o.codigo)}</span><div style="min-width:0"><h2>${e2(o.titulo)}</h2>
         <div class="muted">${e2(etiqueta(o))}${o.cliente_nombre ? ' · ' + e2(o.cliente_nombre) : ''}${o.ubicacion ? ' · ' + e2(o.ubicacion) : ''}</div>
-        <div class="row" style="margin-top:8px">${pill(e[0], e[1])}${o.control_pendiente ? pill('Control ' + o.periodo_control + ' pendiente', 'warn') : ''}${o.presupuesto_url ? `<a class="btn" href="${e2(o.presupuesto_url)}" target="_blank" rel="noopener">Presupuesto (PDF)</a>` : ''}</div></div></div>
+        <div class="row" style="margin-top:8px">${pill(e[0], e[1])}${planPill(o)}${ejecPill(o)}${o.control_pendiente ? pill('Control ' + o.periodo_control + ' pendiente', 'warn') : ''}${o.presupuesto_url ? `<a class="btn" href="${e2(o.presupuesto_url)}" target="_blank" rel="noopener">Presupuesto (PDF)</a>` : ''}${btnParar}</div>
+        ${o.estado === 'parada' ? `<p class="obra-parada">${pill('Parada', 'warn')} desde el ${esc(fmtD(o.parada_desde))}${o.parada_motivo ? ' · ' + e2(o.parada_motivo) : ''} · ${num(o.dias_parada)} día${num(o.dias_parada) === 1 ? '' : 's'} laborable${num(o.dias_parada) === 1 ? '' : 's'} sumados al plazo</p>` : ''}
+        ${parando ? `<form id="parar-form" data-id="${o.id}" class="row parar-form"><input name="motivo" maxlength="300" placeholder="Motivo de la parada (falta material, licencia, lluvia, el cliente…)" aria-label="Motivo de la parada" autofocus><button class="btn danger" type="submit" ${live.busy ? 'disabled' : ''}>Parar la obra ${e2(o.codigo)}</button><button class="btn" type="button" data-obra-parar="${o.id}">Cancelar</button></form>` : ''}</div></div>
       <div class="kpis kpis-obra">
         <div class="kpi"><span class="l">Presupuesto vigente</span><span class="v">${eur.format(num(o.importe))}</span><span class="d">${n1(o.jornadas_presupuesto)} jornadas · material ${eur.format(num(o.material_presupuesto))}</span></div>
-        <div class="kpi"><span class="l">Avance (mano de obra)</span><span class="v">${pc(o.avance)}</span><span class="d">${n1(o.jornadas_registradas)} de ${n1(o.jornadas_presupuesto)} jornadas</span></div>
-        <div class="kpi"><span class="l">Inicio → fin previsto</span><span class="v" style="font-size:20px">${fmtDc(o.fecha_inicio)} → ${fmtDc(o.fecha_fin)}</span><span class="d">${o.dias_previstos || 0} días laborables · ${cuad(o)}</span></div>
+        <div class="kpi ${o.ejecucion === 'subcontrata' ? 'sub' : ''}"><span class="l">${o.avance_manual != null ? 'Avance (estimado)' : o.ejecucion === 'subcontrata' ? 'Avance (facturado por la subcontrata)' : 'Avance (mano de obra)'}</span><span class="v">${pc(o.avance)}</span><span class="d">${o.ejecucion === 'subcontrata' ? e2(o.subcontrata || 'Subcontrata') : n1(o.jornadas_registradas) + ' de ' + n1(o.jornadas_presupuesto) + ' jornadas'}</span></div>
+        <div class="kpi ${o.fecha_fin_manual ? 'manual' : ''}"><span class="l">Inicio → fin ${o.fecha_fin_manual ? 'por contrato' : 'previsto'}</span><span class="v" style="font-size:20px">${fmtDc(o.fecha_inicio)} → ${o.fecha_inicio || o.fecha_fin_manual ? fmtDc(o.fecha_fin) : '—'}</span><span class="d">${esc(finTxt)}${perm('obras') ? ` · <button class="link" type="button" data-obra-tab="datos" data-foco="ob-fin">cambiar fechas</button>` : ''}</span></div>
         ${costes ? `<div class="kpi"><span class="l">Margen directo → beneficio real</span><span class="v">${pc(o.margen_directo)}</span><span class="d">Coste directo ${eur.format(num(o.coste_directo))}${real != null ? ' · real ' + pc(real) + (real < obj ? ' (objetivo ' + obj + ' %)' : '') : ''}</span></div>`
           : `<div class="kpi"><span class="l">Certificado</span><span class="v">${eur.format(num(o.certificado))}</span><span class="d">${(o.certificaciones || []).length} certificaciones</span></div>`}
       </div>
@@ -401,11 +471,29 @@ function tabPres(o) {
       <label for="vf-mot">Motivo</label><input id="vf-mot" name="motivo" placeholder="Medición en obra: 80 mecanovigas en vez de 100">
       <span></span><div><button class="btn primary" type="submit" ${live.busy ? 'disabled' : ''}>Guardar versión</button></div>
     </form>` : '';
+  const amp = (D().presupuestos || []).filter((x) => o.presupuesto_id && String(x.ampliacion_de) === String(o.presupuesto_id));
+  const ampHTML = `<div class="amp-box"><h3 class="h3">Ampliaciones del presupuesto</h3>
+      ${amp.length ? `<ul class="certs">${amp.map((x) => { const es = EST_PRES[x.estado] || [x.estado, '']; return `<li><span class="codigo">${e2(String(x.codigo).split('-').pop())}</span><span><b>${e2(x.titulo)}</b><span class="muted small" style="display:block">${e2(x.codigo)} · ${eur.format(num((x.totales || {}).total))}</span></span><span class="cert-acc">${pill(x.estado === 'aceptado' ? 'Aceptada · sumada' : es[0], es[1])}<button class="btn" type="button" data-go-pres="${x.id}">Abrir</button></span></li>`; }).join('')}</ul>` : ''}
+      ${o.presupuesto_id && perm('presupuestos') ? `<div class="row" style="margin-top:10px"><button class="btn primary" type="button" data-amp-nueva="${o.presupuesto_id}">+ Ampliación para el cliente</button></div>` : ''}
+      <p class="muted small" style="margin:10px 0 0"><b>Cómo se hace en el sector:</b> el trabajo no previsto se valora aparte (con los precios del presupuesto o un precio nuevo si la partida no existía), el cliente lo acepta <b>antes</b> de ejecutarlo y entonces se suma al contrato: importe, plazo y certificaciones. ${o.presupuesto_id ? 'Aquí sale como <span class="mono">' + e2(o.codigo) + '-A1</span>, <span class="mono">-A2</span>…' : 'Esta obra se abrió sin presupuesto de la plataforma: usa «Modificación o extensión».'} Si solo cambia la medición de lo ya presupuestado, es un <b>modificado</b> (mod).</p></div>`;
   return `<div class="grid g-3-1">${panel('Presupuesto vigente', `<div class="tbl-wrap"><table><thead><tr><th>Línea</th><th>Vigente</th><th class="n">Importe</th><th class="n">Jornadas</th><th class="n">Material</th><th>Motivo</th></tr></thead><tbody>
       ${lineas.map((l) => `<tr><td><b>${l.linea === 0 ? 'Original' : 'Extensión ' + l.linea}</b></td><td>${esc(o.codigo + (l.linea ? ' ext ' + l.linea : '') + (l.version ? ' mod ' + l.version : ''))}</td><td class="n">${eur.format(num(l.importe))}</td><td class="n">${n1(l.jornadas)}</td><td class="n">${eur.format(num(l.material))}</td><td class="small">${e2(l.motivo || '')}</td></tr>`).join('')}
       <tr class="tot"><td colspan="2"><b>Total vigente</b></td><td class="n"><b>${eur.format(num(o.importe))}</b></td><td class="n"><b>${n1(o.jornadas_presupuesto)}</b></td><td class="n"><b>${eur.format(num(o.material_presupuesto))}</b></td><td></td></tr></tbody></table></div>`,
       'Manda el último mod de cada línea', true)}
-    ${panel('Modificación o extensión', (form || vacio('Solo Dirección, técnico y secretaría cambian el presupuesto.')) + `<p class="muted small" style="margin:12px 0 0">Al guardar, el avance, la fecha de fin y el planning se recalculan solos. En el planning la obra sigue apareciendo como «${e2(o.codigo)}».</p>`)}</div>`;
+    ${panel('Ampliación, modificación o extensión', ampHTML + '<h3 class="h3" style="margin-top:18px">Modificación o extensión rápida (sin documento)</h3>' + (form || vacio('Solo Dirección, técnico y secretaría cambian el presupuesto.')) + `<p class="muted small" style="margin:12px 0 0">Al guardar, el avance, la fecha de fin y el planning se recalculan solos. En el planning la obra sigue apareciendo como «${e2(o.codigo)}».</p>`)}</div>`;
+}
+// Quién ejecuta la obra: cuadrilla de R4, subcontrata o las dos (notas de voz del 13 dic)
+function formSubcontrata(o) {
+  if (!perm('obras')) return o.ejecucion && o.ejecucion !== 'propia' ? `<p class="muted" style="margin:0">${ejecPill(o)} ${o.subcontrata_material ? 'Su precio incluye el material.' : 'El material lo pone R4.'}</p>` : vacio('La ejecuta la cuadrilla de R4.');
+  const sub = o.ejecucion && o.ejecucion !== 'propia';
+  return `<form id="sub-form" data-id="${o.id}" class="form-grid">
+      <label>Quién la ejecuta</label><div class="seg" role="group">${[['propia', 'Cuadrilla R4'], ['subcontrata', 'Subcontrata'], ['mixta', 'R4 + subcontrata']].map(([v, t]) => `<button type="button" aria-pressed="${(ui.subEj || o.ejecucion || 'propia') === v}" data-sub-ej="${v}">${esc(t)}</button>`).join('')}</div>
+      <input type="hidden" name="ejecucion" value="${e2(ui.subEj || o.ejecucion || 'propia')}">
+      ${(ui.subEj || o.ejecucion || 'propia') !== 'propia' ? `<label for="sb-nom">Subcontrata</label><input id="sb-nom" name="subcontrata" value="${e2(o.subcontrata || '')}" maxlength="120" placeholder="Nombre de la empresa o del autónomo" required>
+      ${perm('costes') ? `<label for="sb-imp">Lo que cobra (€, sin IVA)</label><input id="sb-imp" name="subcontrata_importe" inputmode="decimal" value="${o.subcontrata_importe != null ? e2(String(o.subcontrata_importe).replace('.', ',')) : ''}" placeholder="12.000">` : ''}
+      <label>Material</label><div class="checks"><label><input type="radio" name="subcontrata_material" value="no" ${o.subcontrata_material ? '' : 'checked'}> Lo pone R4 (sus facturas van aparte)</label><label><input type="radio" name="subcontrata_material" value="si" ${o.subcontrata_material ? 'checked' : ''}> Incluido en lo que cobra la subcontrata</label></div>` : ''}
+      <span></span><div><button class="btn primary" type="submit" ${live.busy ? 'disabled' : ''}>Guardar</button></div>
+    </form><p class="muted small" style="margin:12px 0 0">${sub ? 'El coste de la subcontrata es lo pactado; si sus facturas (tipo «Subcontrata») lo superan, manda lo facturado. En el planning la obra sale en <b class="txt-sub">violeta</b>' + (o.ejecucion === 'mixta' ? ' y verde' : '') + '.' : 'Si la hace una subcontrata, indícalo aquí: su coste sustituye a la mano de obra propia y el planning la pinta en <b class="txt-sub">violeta</b>.'}</p>`;
 }
 function tabCostesObra(o) {
   const cs = (D().costes || []).filter((c) => String(c.obra_id) === String(o.id));
@@ -418,9 +506,13 @@ function tabCostesObra(o) {
       <label for="co-fec">Fecha</label><input id="co-fec" type="date" name="fecha" value="${hoyISO()}">
       <span></span><div class="row" style="gap:10px"><button class="btn primary" type="submit" ${live.busy ? 'disabled' : ''}>Añadir a la obra ${e2(o.codigo)}</button><button class="btn" type="button" data-go="#costes" data-costes-tab-go="ingesta" data-ia-obra="${o.id}">Leer factura (PDF o foto) con IA</button></div>
     </form>` : '';
-  return `<div class="grid g-3-1">${panel('Costes directos de la obra', `${verCostes ? `<div class="kpis kpis-mini"><div class="kpi"><span class="l">Mano de obra</span><span class="v">${eur.format(num(o.coste_mo))}</span><span class="d">${n1(o.jornadas_registradas)} jornadas × coste por nómina</span></div><div class="kpi"><span class="l">Material</span><span class="v">${eur.format(num(o.coste_material))}</span></div><div class="kpi"><span class="l">Gasolina</span><span class="v">${eur.format(num(o.coste_gasolina))}</span></div><div class="kpi"><span class="l">Total directo</span><span class="v">${eur.format(num(o.coste_directo))}</span><span class="d">Margen directo ${pc(o.margen_directo)}</span></div></div>` : ''}
+  const sub = o.ejecucion && o.ejecucion !== 'propia', conSub = sub || num(o.coste_subcontrata) > 0;
+  const kMO = o.ejecucion === 'subcontrata' && !num(o.coste_mo) ? '' : `<div class="kpi"><span class="l">Mano de obra${sub ? ' R4' : ''}</span><span class="v">${eur.format(num(o.coste_mo))}</span><span class="d">${n1(o.jornadas_registradas)} jornadas × coste por nómina</span></div>`;
+  const kSub = conSub ? `<div class="kpi sub"><span class="l">Subcontrata</span><span class="v">${eur.format(num(o.coste_subcontrata))}</span><span class="d">${e2(o.subcontrata || 'Mano de obra subcontratada')}${o.subcontrata_importe != null ? ' · pactado ' + eur.format(num(o.subcontrata_importe)) : ''} · facturado ${eur.format(num(o.subcontrata_facturado))}</span></div>` : '';
+  const kMat = `<div class="kpi ${sub && o.subcontrata_material ? 'sub' : ''}"><span class="l">Material</span><span class="v">${eur.format(num(o.coste_material))}</span>${sub ? `<span class="d">${o.subcontrata_material ? 'Incluido en la subcontrata' : 'Lo pone R4'}</span>` : ''}</div>`;
+  return `<div class="grid g-3-1">${panel('Costes directos de la obra', `${verCostes ? `<div class="kpis kpis-mini ${conSub && kMO ? 'k5' : ''}">${kMO}${kSub}${kMat}<div class="kpi"><span class="l">Gasolina</span><span class="v">${eur.format(num(o.coste_gasolina))}</span></div><div class="kpi"><span class="l">Total directo</span><span class="v">${eur.format(num(o.coste_directo))}</span><span class="d">Margen directo ${pc(o.margen_directo)}</span></div></div>` : ''}
       <div class="tbl-wrap"><table><thead><tr><th>Fecha</th><th>Tipo</th><th>Concepto</th><th>Origen</th><th class="n">Importe</th></tr></thead><tbody>${cs.length ? cs.map((c) => `<tr><td class="small">${fmtDc(c.fecha)}</td><td>${esc(CAT[c.categoria] || c.categoria)}</td><td>${e2(c.concepto)}<div class="muted small">${e2(c.proveedor || '')}</div></td><td>${pill(c.origen)}</td><td class="n">${eur2.format(num(c.importe))}</td></tr>`).join('') : '<tr><td colspan="5" class="muted">Sin costes de material todavía.</td></tr>'}</tbody></table></div>`, srcTag(isLive()), true)}
-    ${panel('Añadir factura o gasto', form || vacio('Tu rol no registra costes.'))}</div>`;
+    <div class="col-apilada">${panel('Quién ejecuta la obra', formSubcontrata(o), pill(o.ejecucion === 'mixta' ? 'R4 + subcontrata' : o.ejecucion === 'subcontrata' ? 'Subcontrata' : 'Cuadrilla R4', o.ejecucion && o.ejecucion !== 'propia' ? 'sub' : 'ok'))}${panel('Añadir factura o gasto', form || vacio('Tu rol no registra costes.'))}</div></div>`;
 }
 function tabCerts(o) {
   const cs = o.certificaciones || [], resto = num(o.importe) - cs.reduce((a, c) => a + num(c.importe), 0);
@@ -451,7 +543,13 @@ function formObra(o) {
     <label for="ob-cli">Cliente</label><select id="ob-cli" name="cliente_id">${clienteOpts(v.cliente_id)}</select>
     <label for="ob-ubi">Ubicación</label><input id="ob-ubi" name="ubicacion" value="${e2(v.ubicacion || '')}">
     <label for="ob-ini">Inicio</label><input id="ob-ini" type="date" name="fecha_inicio" value="${e2(v.fecha_inicio ? String(v.fecha_inicio).slice(0, 10) : '')}">
+    <label for="ob-fin">Fin por contrato</label><input id="ob-fin" type="date" name="fecha_fin_manual" value="${e2(v.fecha_fin_manual ? String(v.fecha_fin_manual).slice(0, 10) : '')}">
+    <span class="hint">Opcional. Si la pones, manda sobre la fecha calculada por jornadas y cuadrilla${o && o.fecha_fin_calculada && o.jornadas_presupuesto > 0 ? ' (' + esc(fmtD(o.fecha_fin_calculada)) + ')' : ''}: útil con subcontratas o plazos firmados. Déjala vacía para volver al cálculo.</span>
+    <label for="ob-ej">Quién la ejecuta</label><select id="ob-ej" name="ejecucion">${opts([['propia', 'Cuadrilla de R4'], ['subcontrata', 'Subcontrata'], ['mixta', 'R4 + subcontrata']], v.ejecucion || 'propia')}</select>
+    <label for="ob-sub">Subcontrata</label><input id="ob-sub" name="subcontrata" value="${e2(v.subcontrata || '')}" maxlength="120" placeholder="Solo si la ejecuta (o ayuda) una subcontrata">
     <label>Cuadrilla</label><div class="row" style="gap:8px"><input name="oficiales" type="number" min="0" max="50" value="${num(v.oficiales)}" aria-label="Oficiales" style="width:90px"> oficiales <input name="peones" type="number" min="0" max="50" value="${num(v.peones)}" aria-label="Peones" style="width:90px"> peones</div>
+    ${o ? `<label for="ob-av">Avance estimado (%)</label><input id="ob-av" name="avance_manual" inputmode="decimal" value="${v.avance_manual != null ? e2(String(v.avance_manual).replace('.', ',')) : ''}" placeholder="Vacío = lo calcula la plataforma">
+    <span class="hint">Para obras de subcontrata (no llevan partes de R4): lo que te diga el subcontratista. Vacío = por jornadas o por lo facturado.</span>` : ''}
     ${n ? `<label for="ob-imp">Importe del presupuesto (€)</label><input id="ob-imp" name="importe" inputmode="decimal" placeholder="48.000">
     <label for="ob-jor">Mano de obra (jornadas)</label><input id="ob-jor" name="jornadas" inputmode="decimal" placeholder="30">
     <span class="hint">Jornadas = operarios × días del presupuesto. Con la cuadrilla da la fecha de fin.</span>
@@ -459,34 +557,74 @@ function formObra(o) {
     <label for="ob-est">Estado</label><select id="ob-est" name="estado">${opts(Object.entries(EST_OBRA).map(([k, x]) => [k, x[0]]), v.estado)}</select>
     <label for="ob-per">Periodo de control</label><select id="ob-per" name="periodo_control">${opts([['semanal', 'Semanal'], ['diario', 'Diario'], ['quincenal', 'Quincenal']], v.periodo_control)}</select>
     <label for="ob-url">Presupuesto adjunto (enlace PDF)</label><input id="ob-url" name="presupuesto_url" value="${e2(v.presupuesto_url || '')}" placeholder="https://drive.google.com/…" inputmode="url">
+    ${o && v.estado === 'parada' ? `<label for="ob-pm">Motivo de la parada</label><input id="ob-pm" name="parada_motivo" value="${e2(v.parada_motivo || '')}" maxlength="300">` : ''}
     <label for="ob-not">Notas</label><input id="ob-not" name="notas" value="${e2(v.notas || '')}">
     <span></span><div class="row" style="gap:10px"><button class="btn primary" type="submit" ${live.busy ? 'disabled' : ''}>${n ? 'Abrir obra' : 'Guardar datos'}</button>${n ? '<button class="btn" type="button" data-obra-cancelar>Cancelar</button>' : ''}</div>
   </form>`);
 }
 
-/* ---------- 06 Planning de cuadrillas (Gantt) ---------- */
+/* ---------- 06 Planning de cuadrillas (Gantt) · v1.9: colores por quién ejecuta, barras que se estiran, parar y reanudar ---------- */
+const PLAN_N = 63;
+function planDetalle(o) {
+  const e = EST_OBRA[o.estado] || [o.estado, ''], ed = perm('obras') && !['terminada', 'facturada'].includes(o.estado), parando = ui.parar === o.id;
+  const calc = o.fecha_inicio && num(o.jornadas_presupuesto) > 0 ? `Por jornadas y cuadrilla saldría el <b>${esc(fmtD(o.fecha_fin_calculada))}</b> (${num(o.dias_previstos)} días laborables${num(o.dias_parada) ? ', ' + num(o.dias_parada) + ' de parada' : ''}).` : 'Sin jornadas presupuestadas: el fin lo marca la fecha por contrato.';
+  return panel(`Obra ${e2(o.codigo)} · ${e2(o.titulo)}`, `<div class="plan-det" id="plan-det">
+      <div class="row">${pill(e[0], e[1])}${planPill(o)}${ejecPill(o)}<span class="muted small">${o.ejecucion === 'subcontrata' ? '' : esc(cuad(o)) + ' · '}avance ${pc(o.avance)}</span></div>
+      ${o.estado === 'parada' ? `<p class="obra-parada">${pill('Parada', 'warn')} desde el ${esc(fmtD(o.parada_desde))}${o.parada_motivo ? ' · ' + e2(o.parada_motivo) : ''}</p>` : ''}
+      ${ed ? `<form id="plan-form" data-id="${o.id}" class="plan-fechas">
+        <label>Inicio<input type="date" name="fecha_inicio" value="${e2(o.fecha_inicio ? String(o.fecha_inicio).slice(0, 10) : '')}" required></label>
+        <label>Fin por contrato (a mano)<input type="date" name="fecha_fin_manual" value="${e2(o.fecha_fin_manual ? String(o.fecha_fin_manual).slice(0, 10) : '')}"></label>
+        <button class="btn primary" type="submit" ${live.busy ? 'disabled' : ''}>Guardar fechas</button>
+        ${o.fecha_fin_manual ? `<button class="btn" type="button" data-plan-finquitar="${o.id}" ${live.busy ? 'disabled' : ''}>Volver al fin calculado</button>` : ''}
+      </form><p class="muted small" style="margin:8px 0 0">${calc} También puedes <b>arrastrar el borde derecho</b> de la barra para estirarla o encogerla.</p>` : `<p class="muted" style="margin:8px 0 0">${esc(fmtD(o.fecha_inicio))} → ${esc(fmtD(o.fecha_fin))}</p>`}
+      <div class="row" style="margin-top:12px">
+        ${ed && o.estado === 'parada' ? `<button class="btn primary" type="button" data-obra-reanudar="${o.id}" ${live.busy ? 'disabled' : ''}>Reanudar obra</button>` : ''}
+        ${ed && ['en_curso', 'planificada'].includes(o.estado) ? `<button class="btn" type="button" data-obra-parar="${o.id}" aria-expanded="${parando}">Parar obra</button>` : ''}
+        <button class="btn" type="button" data-go-obra="${o.id}" data-obra-tab-go="datos">Abrir la obra</button><button class="btn" type="button" data-plan-cerrar>Cerrar</button></div>
+      ${parando ? `<form id="parar-form" data-id="${o.id}" class="row parar-form"><input name="motivo" maxlength="300" placeholder="Motivo de la parada (falta material, licencia, lluvia, el cliente…)" aria-label="Motivo de la parada"><button class="btn danger" type="submit" ${live.busy ? 'disabled' : ''}>Parar la obra ${e2(o.codigo)}</button></form>` : ''}
+    </div>`, 'Fechas, parada y quién la ejecuta');
+}
 views.planning = () => {
-  const d = D(), hoy = hoyISO();
-  const lun = (() => { const x = new Date(hoy + 'T12:00:00'); x.setDate(x.getDate() - ((x.getDay() + 6) % 7) - 7); return iso(x); })();
-  const N = 63, dias = Array.from({ length: N }, (_, i) => addDias(lun, i));
-  const obras = (d.obras || []).filter((o) => o.fecha_inicio && o.estado !== 'facturada').sort((a, b) => String(a.fecha_inicio).localeCompare(String(b.fecha_inicio)));
-  const idx = (s) => Math.round((new Date(String(s).slice(0, 10) + 'T12:00:00') - new Date(lun + 'T12:00:00')) / 864e5);
+  const d = D(), hoy = hoyISO(), N = PLAN_N;
+  const lun = (() => { const x = new Date(hoy + 'T12:00:00'); x.setDate(x.getDate() - ((x.getDay() + 6) % 7) - 7 + num(ui.planOff) * 7); return iso(x); })();
+  const dias = Array.from({ length: N }, (_, i) => addDias(lun, i));
+  // en pantallas estrechas el planning se abre con «hoy» a la vista; tras cada acción se conserva donde estaba
+  requestAnimationFrame(() => { const g = view.querySelector('.gantt'); if (!g) return;
+    if (ui.planScroll != null) { g.scrollLeft = ui.planScroll; return; }
+    const gw = parseFloat(getComputedStyle(g).getPropertyValue('--gw')) || 24, lab = (g.querySelector('.gl') || {}).offsetWidth || 0, x = difDias(lun, hoy) * gw;
+    if (x >= 0 && x < N * gw && x + 5 * gw > g.clientWidth - lab) g.scrollLeft = Math.max(0, x - 2 * gw); });
+  const todas = (d.obras || []).filter((o) => o.estado !== 'facturada');
+  const obras = todas.filter((o) => o.fecha_inicio).sort((a, b) => String(a.fecha_inicio).localeCompare(String(b.fecha_inicio)));
+  const sinPlan = todas.filter((o) => pendInicio(o) && !o.fecha_inicio);
+  const idx = (s) => difDias(lun, s);
   const ultimoEquipo = (o) => { const ps = (d.partes || []).filter((p) => p.obra_id === o.id); const f = ps.map((p) => String(p.fecha).slice(0, 10)).sort().pop(); return f ? ps.filter((p) => String(p.fecha).slice(0, 10) === f).map((p) => (opDe(p.operario_id) || {}).nombre).filter(Boolean) : []; };
   const cab = dias.map((s) => { const x = new Date(s + 'T12:00:00'), w = x.getDay(); return `<span class="gd ${w === 0 || w === 6 ? 'fin' : ''} ${s === hoy ? 'hoy' : ''}" title="${esc(fmtD(s))}">${x.getDate() === 1 || s === lun || w === 1 ? `<b>${x.getDate()}</b>` : x.getDate()}</span>`; }).join('');
-  const meses = []; dias.forEach((s, i) => { const m = new Date(s + 'T12:00:00').toLocaleDateString('es-ES', { month: 'long' }); if (!meses.length || meses[meses.length - 1][0] !== m) meses.push([m, i]); });
+  // meses: la etiqueta solo si el tramo visible tiene sitio (un «30 nov» suelto no pisa a «diciembre»)
+  const meses = []; dias.forEach((s, i) => { const m = new Date(s + 'T12:00:00').toLocaleDateString('es-ES', { month: 'long' }); if (!meses.length || meses[meses.length - 1][0] !== m) meses.push([m, i, 1]); else meses[meses.length - 1][2]++; });
+  const edita = perm('obras');
   const filas = obras.map((o) => {
-    const a = idx(o.fecha_inicio), b = idx(o.fecha_fin || o.fecha_inicio), x0 = Math.max(0, a), x1 = Math.min(N - 1, b);
-    const visible = b >= 0 && a < N, e = EST_OBRA[o.estado] || ['', ''];
-    return `<div class="gr"><button type="button" class="gl" data-go-obra="${o.id}"><span class="codigo">${e2(o.codigo)}</span><span><b>${e2(o.titulo)}</b><span class="muted small" style="display:block">${o.oficiales} of. + ${o.peones} p. · ${esc(e[0])}</span></span></button>
+    const fin = String(o.fecha_fin || o.fecha_inicio).slice(0, 10), a = idx(o.fecha_inicio), b = idx(fin), x0 = Math.max(0, a), x1 = Math.min(N - 1, b);
+    const visible = b >= 0 && a < N, e = EST_OBRA[o.estado] || ['', ''], ej = o.ejecucion || 'propia', act = edita && ['planificada', 'en_curso', 'parada'].includes(o.estado);
+    const tarde = o.estado === 'en_curso' && fin < hoy, t0 = Math.max(0, b + 1), t1 = Math.min(N - 1, idx(hoy));
+    const quien = ej === 'subcontrata' ? e2(o.subcontrata || 'Subcontrata') : `${num(o.oficiales)} of. + ${num(o.peones)} p.${ej === 'mixta' ? ' + ' + e2(o.subcontrata || 'subcontrata') : ''}`;
+    return `<div class="gr ${String(ui.planSel) === String(o.id) ? 'sel' : ''}"><button type="button" class="gl" data-plan-obra="${o.id}" aria-expanded="${String(ui.planSel) === String(o.id)}"><span class="codigo">${e2(o.codigo)}</span><span><b>${e2(o.titulo)}</b><span class="muted small ${ej !== 'propia' ? 'txt-sub' : ''}" style="display:block">${quien} · ${esc(tarde ? 'Fuera de plazo' : e[0])}</span></span></button>
       <div class="gt">${dias.map((s) => { const w = new Date(s + 'T12:00:00').getDay(); return `<span class="gc ${w === 0 || w === 6 ? 'fin' : ''} ${s === hoy ? 'hoy' : ''}"></span>`; }).join('')}
-      ${visible ? `<span class="gb est-${e2(o.estado)}" style="left:calc(${x0} * var(--gw));width:calc(${x1 - x0 + 1} * var(--gw))" title="${e2(o.codigo)} · ${esc(fmtD(o.fecha_inicio))} → ${esc(fmtD(o.fecha_fin))}"><i style="width:${Math.min(100, num(o.avance))}%"></i><span>${e2(o.codigo)} · fin ${esc(fmtDc(o.fecha_fin))}</span></span>` : ''}</div></div>`;
+      ${visible ? `<span class="gb est-${e2(o.estado)} ej-${e2(ej)}" data-plan-obra="${o.id}" role="button" tabindex="0" style="left:calc(${x0} * var(--gw));width:calc(${x1 - x0 + 1} * var(--gw))" title="${e2(o.codigo)} · ${esc(fmtD(o.fecha_inicio))} → ${esc(fmtD(fin))}${o.fecha_fin_manual ? ' (fin por contrato)' : ''}${o.estado === 'parada' ? ' · PARADA' : ''}"><i style="width:${Math.min(100, num(o.avance))}%"></i><span>${e2(o.codigo)} · fin ${esc(fmtDc(fin))}${o.fecha_fin_manual ? ' ◆' : ''}</span>${act && a >= 0 && pendInicio(o) ? '<b class="gz ini" data-gh="ini" title="Arrastra para mover el inicio"></b>' : ''}${act && b < N ? '<b class="gz fin" data-gh="fin" title="Arrastra para estirar o encoger"></b>' : ''}</span>` : ''}
+      ${tarde && t1 >= t0 ? `<span class="gb-tarde" style="left:calc(${t0} * var(--gw));width:calc(${t1 - t0 + 1} * var(--gw))" title="Fuera de plazo: debía acabar el ${esc(fmtD(fin))}">+${difDias(fin, hoy)} d</span>` : ''}</div></div>`;
   }).join('');
-  const libres = obras.filter((o) => ['en_curso', 'planificada', 'parada'].includes(o.estado)).map((o) => ({ o, libre: siguienteLaborable(o.fecha_fin || o.fecha_inicio), eq: ultimoEquipo(o) })).sort((a, b) => String(a.libre).localeCompare(String(b.libre)));
-  return `${liveBanner()}
-  ${panel('Planning de cuadrillas', obras.length ? `<div class="gantt" style="--gw:24px"><div class="gr gh"><span class="gl muted small">Obra · presupuesto</span><div class="gt">${meses.map(([m, i]) => `<span class="gm" style="left:calc(${i} * var(--gw))">${esc(m)}</span>`).join('')}${cab}</div></div>${filas}</div>
-    <div class="gantt-ley"><span><i class="est-en_curso"></i>En curso (relleno = avance)</span><span><i class="est-planificada"></i>Planificada</span><span><i class="est-parada"></i>Parada</span><span><i class="est-terminada"></i>Terminada</span><span><i class="hoy"></i>Hoy</span></div>`
-    : vacio('Todavía no hay obras con fecha de inicio. Ábrelas en Obras con su cuadrilla y el planning se dibuja solo.'), srcTag(isLive()) + '<span class="muted small">Se recalcula con cada mod o extensión</span>', true)}
-  ${panel('Cuándo queda libre cada cuadrilla', libres.length ? `<div class="tbl-wrap"><table><thead><tr><th>Obra</th><th>Cuadrilla</th><th>Último equipo en obra</th><th>Fin previsto</th><th>Libre desde</th></tr></thead><tbody>${libres.map(({ o, libre, eq }) => `<tr><td><b>${e2(o.codigo)}</b> · ${e2(o.titulo)}</td><td>${cuad(o)}</td><td class="small">${eq.length ? eq.map(e2).join(', ') : '<span class="muted">sin partes</span>'}</td><td>${fmtD(o.fecha_fin)}</td><td>${pill(fmtD(libre), 'ok')}</td></tr>`).join('')}</tbody></table></div>` : vacio('Sin cuadrillas asignadas.'), 'Para decir al cliente cuándo se puede empezar', true)}`;
+  const libres = obras.filter((o) => ['en_curso', 'planificada', 'parada'].includes(o.estado) && o.ejecucion !== 'subcontrata').map((o) => ({ o, libre: siguienteLaborable(String(o.fecha_fin || o.fecha_inicio).slice(0, 10)), eq: ultimoEquipo(o) })).sort((a, b) => String(a.libre).localeCompare(String(b.libre)));
+  const sel = ui.planSel ? obraDe(ui.planSel) : null;
+  const nav = `<span class="plan-nav"><button class="btn sm" type="button" data-plan-nav="-4" aria-label="Cuatro semanas antes">‹</button><button class="btn sm" type="button" data-plan-nav="0" ${num(ui.planOff) ? '' : 'disabled'}>Hoy</button><button class="btn sm" type="button" data-plan-nav="4" aria-label="Cuatro semanas después">›</button></span>`;
+  const sinPlanHTML = sinPlan.length ? panel('Pendientes de planificar', `<p class="muted small" style="margin:0 0 10px">Obras aceptadas que aún no tienen día de inicio. Ponles fecha y cuadrilla y entran en el planning.</p>
+    <ul class="plan-sin">${sinPlan.map((o) => `<li><span class="codigo">${e2(o.codigo)}</span><span class="plan-sin-t"><b>${e2(o.titulo)}</b><span class="muted small">${e2([o.cliente_nombre, o.ubicacion, num(o.jornadas_presupuesto) ? n1(o.jornadas_presupuesto) + ' jornadas' : ''].filter(Boolean).join(' · '))} ${ejecPill(o)}</span></span>
+      ${edita ? `<form class="plan-nueva" data-plan-nueva="${o.id}"><label>Inicio<input type="date" name="fecha_inicio" required min="${addDias(hoy, -30)}"></label><label>Oficiales<input type="number" name="oficiales" min="0" max="50" value="${num(o.oficiales)}"></label><label>Peones<input type="number" name="peones" min="0" max="50" value="${num(o.peones)}"></label><button class="btn primary" type="submit" ${live.busy ? 'disabled' : ''}>Planificar</button></form>` : pill('Sin planificar', 'warn')}</li>`).join('')}</ul>`, pill(sinPlan.length + ' sin planificar', 'warn')) : '';
+  return `${liveBanner()}${sinPlanHTML}
+  ${panel('Planning de cuadrillas', obras.length ? `<div class="gantt" style="--gw:24px"><div class="gr gh"><span class="gl muted small">Obra · quién la hace</span><div class="gt">${meses.filter(([, , n]) => n >= 4).map(([m, i]) => `<span class="gm" style="left:calc(${i} * var(--gw))">${esc(m)}</span>`).join('')}${cab}</div></div>${filas}</div>
+    <div class="gantt-ley"><span><i class="ej-propia"></i>Cuadrilla R4 (relleno = avance)</span><span><i class="ej-subcontrata"></i>Subcontrata</span><span><i class="ej-mixta"></i>R4 + subcontrata</span><span><i class="est-planificada"></i>Pendiente de inicio</span><span><i class="est-parada"></i>Parada</span><span><i class="est-terminada"></i>Terminada</span><span><i class="tarde"></i>Fuera de plazo</span><span><i class="hoy"></i>Hoy</span></div>
+    <p class="muted small plan-ayuda">${edita ? '<b>Toca una barra</b> para parar la obra, reanudarla o cambiar sus fechas. <b>Arrastra su borde derecho</b> (ratón o dedo) para estirarla o encogerla: queda como fin por contrato (◆).' : 'Toca una barra para ver sus fechas.'}</p>`
+    : vacio('Todavía no hay obras con fecha de inicio. Ábrelas en Obras con su cuadrilla y el planning se dibuja solo.'), srcTag(isLive()) + nav, true)}
+  ${sel ? planDetalle(sel) : ''}
+  ${panel('Cuándo queda libre cada cuadrilla', libres.length ? `<div class="tbl-wrap"><table><thead><tr><th>Obra</th><th>Cuadrilla</th><th>Último equipo en obra</th><th>Fin previsto</th><th>Libre desde</th></tr></thead><tbody>${libres.map(({ o, libre, eq }) => `<tr><td><b>${e2(o.codigo)}</b> · ${e2(o.titulo)}</td><td>${cuad(o)}</td><td class="small">${eq.length ? eq.map(e2).join(', ') : '<span class="muted">sin partes</span>'}</td><td>${fmtD(o.fecha_fin)}${o.estado === 'parada' ? ' ' + pill('Parada', 'warn') : ''}</td><td>${pill(fmtD(libre), 'ok')}</td></tr>`).join('')}</tbody></table></div>` : vacio('Sin cuadrillas asignadas.'), 'Para decir al cliente cuándo se puede empezar · las obras de subcontrata no ocupan cuadrilla', true)}`;
 };
 
 /* ---------- 07 Costes ---------- */
@@ -676,18 +814,28 @@ views['portal-cliente'] = () => {
 /* ---------- eventos ---------- */
 const ir = (hash) => { if (location.hash === hash) render(); else location.hash = hash; };
 view.addEventListener('click', (e) => {
-  const t = e.target.closest('[data-obra],[data-obra-tab],[data-obras-filtro],[data-obra-nueva],[data-obra-cancelar],[data-go],[data-go-obra],[data-go-pres],[data-costes-tab],[data-eq-tab],[data-cert],[data-coste-del],[data-op-save],[data-excel-guardar],[data-ia-guardar],[data-ia-descartar],[data-cli-conforme],[data-eq-tab-go]');
+  if (e.target.closest('.gz') || Date.now() - (ui.arrastre || 0) < 350) return;   // soltar un arrastre del planning no es un clic
+  const t = e.target.closest('[data-obra],[data-obra-tab],[data-obras-filtro],[data-obra-nueva],[data-obra-cancelar],[data-go],[data-go-obra],[data-go-pres],[data-costes-tab],[data-eq-tab],[data-cert],[data-coste-del],[data-op-save],[data-excel-guardar],[data-ia-guardar],[data-ia-descartar],[data-cli-conforme],[data-eq-tab-go],[data-j-tab],[data-plan-obra],[data-plan-nav],[data-plan-cerrar],[data-plan-finquitar],[data-obra-parar],[data-obra-reanudar],[data-sub-ej],[data-amp-nueva]');
   if (!t) return;
   const ds = t.dataset;
+  if (ds.jTab) { ui.jTab = ds.jTab; if (location.hash !== '#mi-jornada') ir('#mi-jornada'); else render(); window.scrollTo({ top: 0 }); return; }
+  if (ds.planObra !== undefined) { ui.planSel = String(ui.planSel) === ds.planObra ? null : Number(ds.planObra); ui.parar = null; render(); if (ui.planSel) { const p = document.getElementById('plan-det'); if (p) p.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); } return; }
+  if (ds.planNav !== undefined) { ui.planOff = ds.planNav === '0' ? 0 : num(ui.planOff) + Number(ds.planNav); ui.planScroll = null; render(); return; }
+  if (ds.planCerrar !== undefined) { ui.planSel = null; ui.parar = null; render(); return; }
+  if (ds.planFinquitar) return act({ op: 'obra_set', id: Number(ds.planFinquitar), fecha_fin_manual: '' }, 'Fin por contrato quitado: vuelve la fecha calculada.');
+  if (ds.obraParar) { const id = Number(ds.obraParar); ui.parar = ui.parar === id ? null : id; render(); const f = view.querySelector('#parar-form input'); if (f) f.focus(); return; }
+  if (ds.obraReanudar) return act({ op: 'obra_reanudar', id: Number(ds.obraReanudar) }, (r) => 'Obra reanudada' + (r && r.dias ? ': ' + r.dias + ' día' + (r.dias === 1 ? '' : 's') + ' de parada sumado' + (r.dias === 1 ? '' : 's') + ' al plazo.' : '.'));
+  if (ds.subEj) { ui.subEj = ds.subEj; render(); return; }
+  if (ds.ampNueva) { if (R.P && R.P.ampliar) R.P.ampliar(Number(ds.ampNueva)); return; }
   if (ds.costesTabGo) ui.costesTab = ds.costesTabGo;
   if (ds.iaObra) ui.iaObra = ds.iaObra;
   if (ds.eqTabGo) { ui.eqTab = ds.eqTabGo; }
-  if (ds.obra !== undefined && t.classList.contains('obra-row')) { ui.obraId = Number(ds.obra); ui.nuevaObra = false; render(); return; }
-  if (ds.goObra !== undefined) { e.preventDefault(); ui.obraId = Number(ds.goObra); ui.nuevaObra = false; if (ds.obraTabGo) ui.obraTab = ds.obraTabGo; if (ui.obraTab === 'parte') ui.parteFecha = hoyISO(); ir('#obras'); return; }
+  if (ds.obra !== undefined && t.classList.contains('obra-row')) { ui.obraId = Number(ds.obra); ui.nuevaObra = false; ui.parar = null; ui.subEj = null; render(); return; }
+  if (ds.goObra !== undefined) { e.preventDefault(); ui.obraId = Number(ds.goObra); ui.nuevaObra = false; ui.parar = null; ui.subEj = null; if (ui.obrasFiltro === 'pend' && !pendInicio(obraDe(ui.obraId) || {})) ui.obrasFiltro = 'curso'; if (ds.obraTabGo) ui.obraTab = ds.obraTabGo; if (ui.obraTab === 'parte') ui.parteFecha = hoyISO(); ir('#obras'); return; }
   if (ds.goPres !== undefined) { if (R.P) R.P.abrir(ds.goPres === 'nuevo' ? 'nuevo' : Number(ds.goPres)); ir('#presupuestos'); return; }
   if (ds.go) { e.preventDefault(); ir(ds.go); return; }
-  if (ds.obraTab) { ui.obraTab = ds.obraTab; render(); return; }
-  if (ds.obrasFiltro) { ui.soloCurso = ds.obrasFiltro === 'curso'; render(); return; }
+  if (ds.obraTab) { ui.obraTab = ds.obraTab; render(); if (ds.foco) { const f = document.getElementById(ds.foco); if (f) { f.scrollIntoView({ block: 'center' }); f.focus(); } } return; }
+  if (ds.obrasFiltro) { ui.obrasFiltro = ds.obrasFiltro; ui.obraId = null; render(); return; }
   if (ds.obraNueva !== undefined) { ui.nuevaObra = true; render(); const f = document.getElementById('ob-cod'); if (f) f.focus(); return; }
   if (ds.obraCancelar !== undefined) { ui.nuevaObra = false; render(); return; }
   if (ds.costesTab) { ui.costesTab = ds.costesTab; render(); return; }
@@ -709,14 +857,49 @@ view.addEventListener('click', (e) => {
   if (ds.cliConforme) { const id = Number(ds.cliConforme); if (ui.confirmCert !== id) { ui.confirmCert = id; render(); setTimeout(() => { if (ui.confirmCert === id) { ui.confirmCert = null; render(); } }, 5000); return; } ui.confirmCert = null; return act({ op: 'cert_conforme', id }, 'Gracias: tu conformidad queda registrada y R4 emitirá la factura.'); }
 });
 view.addEventListener('change', (e) => { if (e.target.dataset.parteFecha !== undefined) { ui.parteFecha = e.target.value || hoyISO(); render(); } });
+view.addEventListener('scroll', (e) => { if (e.target.classList && e.target.classList.contains('gantt')) ui.planScroll = e.target.scrollLeft; }, true);
+view.addEventListener('keydown', (e) => { if ((e.key === 'Enter' || e.key === ' ') && e.target.classList && e.target.classList.contains('gb')) { e.preventDefault(); e.target.click(); } });
+let pg = null;
+view.addEventListener('pointerdown', (e) => {
+  const h = e.target.closest && e.target.closest('.gz'); if (!h || live.busy) return;
+  const bar = h.closest('.gb'), gantt = h.closest('.gantt'), o = bar && obraDe(bar.dataset.planObra); if (!o) return;
+  e.preventDefault();
+  pg = { h, bar, o, tipo: h.dataset.gh, x: e.clientX, gw: parseFloat(getComputedStyle(gantt).getPropertyValue('--gw')) || 24, left: bar.offsetLeft, width: bar.offsetWidth, d: 0, txt: bar.querySelector('span') };
+  try { h.setPointerCapture(e.pointerId); } catch (err) { /* sin captura: seguimos con los eventos de la vista */ }
+  live.editing = true; bar.classList.add('arrastrando');
+});
+view.addEventListener('pointermove', (e) => {
+  if (!pg) return;
+  const n = Math.round(pg.width / pg.gw); let d = Math.round((e.clientX - pg.x) / pg.gw);
+  if (pg.tipo === 'fin') { d = Math.max(1 - n, d); pg.bar.style.width = (n + d) * pg.gw + 'px'; }
+  else { d = Math.min(n - 1, d); pg.bar.style.left = pg.left + d * pg.gw + 'px'; pg.bar.style.width = (n - d) * pg.gw + 'px'; }
+  pg.d = d;
+  const base = String(pg.tipo === 'fin' ? pg.o.fecha_fin || pg.o.fecha_inicio : pg.o.fecha_inicio).slice(0, 10);
+  if (pg.txt) pg.txt.textContent = pg.o.codigo + ' · ' + (pg.tipo === 'fin' ? 'fin ' : 'inicio ') + fmtDc(addDias(base, d));
+});
+const soltarBarra = () => {
+  if (!pg) return; const g = pg; pg = null; live.editing = false; ui.arrastre = Date.now(); g.bar.classList.remove('arrastrando');
+  if (!g.d) { render(); return; }
+  const base = String(g.tipo === 'fin' ? g.o.fecha_fin || g.o.fecha_inicio : g.o.fecha_inicio).slice(0, 10), nueva = addDias(base, g.d);
+  act(g.tipo === 'fin' ? { op: 'obra_set', id: g.o.id, fecha_fin_manual: nueva } : { op: 'obra_set', id: g.o.id, fecha_inicio: nueva },
+    g.tipo === 'fin' ? 'Fin de la obra ' + g.o.codigo + ': ' + fmtD(nueva) + ' (por contrato).' : 'Inicio de la obra ' + g.o.codigo + ': ' + fmtD(nueva) + '.');
+};
+view.addEventListener('pointerup', soltarBarra); view.addEventListener('pointercancel', soltarBarra);
 const fv = (fd, k) => { const v = fd.get(k); return v == null ? undefined : String(v).trim(); };
 const sinVacios = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined && v !== ''));
 view.addEventListener('submit', async (e) => {
   const f = e.target, fd = new FormData(f);
-  const ids = ['parte-form', 'version-form', 'coste-obra-form', 'cert-form', 'obra-form', 'coste-form', 'excel-form', 'ia-form', 'mov-form', 'art-form', 'operario-form', 'tarifas-form'];
-  if (!ids.includes(f.id)) return;
+  const ids = ['parte-form', 'version-form', 'coste-obra-form', 'cert-form', 'obra-form', 'coste-form', 'excel-form', 'ia-form', 'mov-form', 'art-form', 'operario-form', 'tarifas-form', 'parar-form', 'plan-form', 'sub-form'];
+  if (!ids.includes(f.id) && f.dataset.planNueva === undefined) return;
   e.preventDefault(); e.stopImmediatePropagation();
   const obra = Number(f.dataset.obra);
+  if (f.id === 'parar-form') { const id = Number(f.dataset.id); ui.parar = null; return act(sinVacios({ op: 'obra_parar', id, motivo: fv(fd, 'motivo') }), 'Obra parada: el planning la marca en naranja y su fin se irá corriendo hasta que la reanudes.'); }
+  if (f.id === 'plan-form') return act({ op: 'obra_set', id: Number(f.dataset.id), fecha_inicio: fv(fd, 'fecha_inicio'), fecha_fin_manual: fv(fd, 'fecha_fin_manual') || '' }, 'Fechas guardadas: planning recalculado.');
+  if (f.dataset.planNueva !== undefined) return act({ op: 'obra_set', id: Number(f.dataset.planNueva), fecha_inicio: fv(fd, 'fecha_inicio'), oficiales: fv(fd, 'oficiales'), peones: fv(fd, 'peones') }, 'Obra planificada: ya está en el planning.');
+  if (f.id === 'sub-form') { const ej = fv(fd, 'ejecucion') || 'propia', id = Number(f.dataset.id);
+    const p = { op: 'obra_set', id, ejecucion: ej, subcontrata: ej === 'propia' ? '' : fv(fd, 'subcontrata') || '', subcontrata_material: ej !== 'propia' && fd.get('subcontrata_material') === 'si' };
+    if (fd.has('subcontrata_importe') || ej === 'propia') p.subcontrata_importe = ej === 'propia' ? '' : fv(fd, 'subcontrata_importe') || '';
+    ui.subEj = null; return act(p, ej === 'propia' ? 'La obra la ejecuta la cuadrilla de R4.' : 'Subcontrata guardada: costes, margen y planning actualizados.'); }
   if (f.id === 'parte-form') {
     const ops = fd.getAll('op').map((id) => ({ id: Number(id), jornadas: fd.get('j-' + id) || '1' }));
     return act({ op: 'parte_set', obra_id: obra, fecha: fd.get('fecha'), operarios: ops }, `Parte guardado: ${ops.length} operario${ops.length === 1 ? '' : 's'} el ${fmtD(fd.get('fecha'))}.`);
@@ -726,7 +909,8 @@ view.addEventListener('submit', async (e) => {
   if (f.id === 'cert-form') return act(sinVacios({ op: 'cert_set', obra_id: obra, tipo: fv(fd, 'tipo'), importe: fv(fd, 'importe'), fecha: fv(fd, 'fecha'), notas: fv(fd, 'notas') }), 'Certificación creada en borrador.');
   if (f.id === 'obra-form') {
     const id = f.dataset.id ? Number(f.dataset.id) : undefined;
-    const p = { op: 'obra_set', id, codigo: fv(fd, 'codigo'), titulo: fv(fd, 'titulo'), cliente_id: fv(fd, 'cliente_id') || (id ? '' : undefined), ubicacion: fv(fd, 'ubicacion'), fecha_inicio: fv(fd, 'fecha_inicio') || undefined, oficiales: fv(fd, 'oficiales'), peones: fv(fd, 'peones'), estado: fv(fd, 'estado'), periodo_control: fv(fd, 'periodo_control'), presupuesto_url: fv(fd, 'presupuesto_url'), notas: fv(fd, 'notas'), importe: fv(fd, 'importe'), jornadas: fv(fd, 'jornadas'), material: fv(fd, 'material') };
+    const p = { op: 'obra_set', id, codigo: fv(fd, 'codigo'), titulo: fv(fd, 'titulo'), cliente_id: fv(fd, 'cliente_id') || (id ? '' : undefined), ubicacion: fv(fd, 'ubicacion'), fecha_inicio: fv(fd, 'fecha_inicio') || undefined, oficiales: fv(fd, 'oficiales'), peones: fv(fd, 'peones'), estado: fv(fd, 'estado'), periodo_control: fv(fd, 'periodo_control'), presupuesto_url: fv(fd, 'presupuesto_url'), notas: fv(fd, 'notas'), importe: fv(fd, 'importe'), jornadas: fv(fd, 'jornadas'), material: fv(fd, 'material'),
+      ejecucion: fv(fd, 'ejecucion'), subcontrata: fv(fd, 'subcontrata'), fecha_fin_manual: id ? fv(fd, 'fecha_fin_manual') : fv(fd, 'fecha_fin_manual') || undefined, avance_manual: fv(fd, 'avance_manual'), parada_motivo: fv(fd, 'parada_motivo') };
     if (id && p.cliente_id === '') delete p.cliente_id;
     Object.keys(p).forEach((k) => p[k] === undefined && delete p[k]);
     ['importe', 'jornadas', 'material'].forEach((k) => { if (p[k] === '') delete p[k]; });

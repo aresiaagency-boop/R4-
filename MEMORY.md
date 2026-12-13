@@ -27,7 +27,7 @@ Memoria persistente del proyecto. Cada sesión termina actualizando este archivo
 - 2026-11-24 · Verificación visual: 34/34 en escritorio + móvil, capturas iPad Pro 11 horizontal sin errores de consola.
 
 - 2026-11-24 · Producción: https://r4-eight-rosy.vercel.app (Vercel `r4`, commit subido por RHC + 6 archivos ocultos añadidos por la web de GitHub). Repo de GitHub idéntico al local.
-- 2026-11-24 · GCP usuarios de prueba: aresiaagency@gmail.com y canaclaupalma@gmail.com. La credencial n8n «Gmail account» (`ID8hZlTmRn2vSEbH`) está conectada a **canaclaupalma@gmail.com** (38 correos); asignada al disparador de ECO.
+- 2026-11-24 · GCP usuarios de prueba: la cuenta de A.R.E.S. y una cuenta Gmail de pruebas (direcciones fuera del repo, que es público). La credencial n8n «Gmail account» (`ID8hZlTmRn2vSEbH`) está conectada a la **cuenta de pruebas** (38 correos); asignada al disparador de ECO.
 - 2026-11-24 · Credenciales n8n creadas vacías para que RHC pegue el valor: «R4 API key» (`kgItKJrwVQyHIxOP`, Name x-r4-key) y «Evolution API R4» (`gXGpzwwNm2w021Tn`, Name apikey); ya asignadas al webhook de «R4 · API» y a los nodos Evolution de API y ECO. Flujo auxiliar «R4 · comprobar cuenta Gmail» (`IeqSOKDWheGwNHoN`).
 
 - 2026-11-24 · Producción verificada: sesión de Dirección OK, «R4 · API», «R4 · ECO» y ATLASR4 publicados; webhook r4-api responde 403 sin clave; Configuración guardada (Evolution `https://r4-evolution-api.7dklrk.easypanel.host`, instancia `r4`, plataforma, Gmail). Pendiente: WhatsApp de Dirección, QR de la instancia r4 (estado Disconnected) y primer correo real por ECO.
@@ -46,6 +46,9 @@ Memoria persistente del proyecto. Cada sesión termina actualizando este archivo
 
 - 2026-11-24 · v1.5 EN PRODUCCIÓN: GitHub con el schema v1.5 (sha256 3dc1bb4c… igual al local), Vercel sirve v1.5 (portal con 3 puertas, /api/r4 y /api/doc → 401 sin sesión). BD migrada con «R4 · Setup DB (esquema v1.5 · Equipo y Clientes)» leyendo el schema de GitHub raw (ejecución 45, 19 tablas). Comprobación de solo lectura en producción: 11 tablas nuevas, 7 partidas (todas sin precio), 0 obras, permisos de encargado correctos, sin actor → auth:false, r4_laborables OK. Flujo temporal de comprobación archivado (`WG0rNfzqVR6XbPaS`).
 - 2026-11-24 · «R4 · Documentos IA» publicado por RHC, pero le faltaba la conexión «Leer resultado → Responder» (n8n respondía 500 «No Respond to Webhook node found»). Corregido en el borrador (PATCH) y en el repo; RHC lo republicó: a las 19:11 UTC el webhook `r4-doc` responde 403 sin clave (autenticación activa, Responder conectado).
+- 2026-12-13 · v1.9 «Puesta en marcha» construida en local (21 notas de voz + 4 fotos del 13 dic): solicitudes de la entrada a la obra, agenda y tareas, ATLAS equipo por WhatsApp, obras por subcontrata, fin por contrato, paradas, planning por ejecutor con arrastre, duplicar con vuelta atrás, documento para subcontrata y ampliaciones. Comprobado tras los arreglos del Verifier: npm test 29/29, schema ×2 + test_flow («Puesta en marcha v1.9: OK»), eval:acceso 186/186, eval:atlas SQL 27/27, verify 185/185 y exit 0 (demo + en vivo con Google simulado, BD r4verify nueva).
+- 2026-12-13 · Credencial n8n «Evolution API R4» = `gXGpzwwNm2w021Tn` (Name `apikey`): el flujo nuevo «R4 · ATLAS equipo» la lleva asignada; los flujos antiguos se asignaron a mano en n8n.
+- 2026-12-13 · En esta sesión NO había navegador enlazado (ni el del escritorio ni Chrome): la migración de producción y la importación del flujo en n8n quedan pendientes hasta que lo haya.
 
 ## Intentos fallidos
 
@@ -78,6 +81,8 @@ Memoria persistente del proyecto. Cada sesión termina actualizando este archivo
 - Sin acceso de escritura a GitHub desde la sesión (GH_TOKEN inválido): RHC sube el zip por la web.
 - 2026-11-30 · PRODUCCIÓN v1.6: GitHub `main` = repo local (schema, presupuestos.js, xls.js, index.html idénticos); Vercel sirve v1.6 sin errores de consola. «R4 · Setup DB» renombrado «(esquema v1.6 · Presupuestos R4)», query = schema de GitHub raw sin comentarios (sha256 8204628a25a208cb, 100.710 car.), ejecución 89 OK (20 tablas). Comprobado (flujo temporal ejecutado con POST /rest/workflows/:id/run y archivado): serie R4-26084, presupuesto_capitulos, cantidad numeric(…,6), índice partidas_fuente_clave_uq, 7 partidas R4, config de empresa/serie, summary con partidas_fuentes, sin actor → auth:false. 0 presupuestos y 0 obras; 2 usuarios.
 - El navegador integrado (Claude_Browser) tiene su propio perfil: n8n pide login (lo hace RHC) y cada carga de página pide aprobación «once». `POST /rest/workflows/:id/run` con `{workflowData, triggerToStartFrom}` ejecuta un flujo manual sin abrir el editor.
+- eval:atlas con el modelo (22 mensajes) sin ejecutar: en el contenedor no hay `OPENAI_API_KEY`. La parte SQL (27 casos) sí pasa. La primera medida real del prompt `atlas-equipo-v1.0` hay que hacerla con clave antes de fiarse de las fechas («el martes», «el lunes que viene»).
+- Una función `LANGUAGE sql` se valida al crearla: `r4_summary` no puede citar `presupuestos`/`obras` (se crean después en el schema) → el enriquecimiento de las solicitudes va en `r4_api` (plpgsql).
 
 ### Lecciones v1.6
 - JS `Math.round` redondea −x,5 hacia arriba y Postgres `round()` hacia fuera → `r2` con `toFixed(6)` y signo: totales idénticos en navegador y BD.
@@ -101,13 +106,42 @@ Memoria persistente del proyecto. Cada sesión termina actualizando este archivo
 - Lotes de importación por número (≤250) Y por bytes (≤1,5 MB): la validación admite cuerpos de >30 MB y Vercel corta a 4,5 MB.
 - Clasificación mo/mat/maq: MISMA lista en `libro-pdf.js` y `libro-pdf.py` (+hidrolimpiadora, airless, desbrozadora, «Día/Hora de <máquina>» por ud). JS y Python coinciden en 1745/1745 (ud, precio, MO, Mat, Maq, capítulo); texto: 3 difs (µ/μ y un pie «Seguridad y Salud» que Python recorta).
 
-## Última sesión (2026-12-01 · v1.8 / v1.8.1 Mediciones de arquitectos: BC3 · PZH · PDF → Excel · PDF · BC3)
+## Última sesión (2026-12-13 · v1.9 «Puesta en marcha»: solicitudes, agenda, tareas, ATLAS equipo, subcontrata, planning, ampliaciones)
+
+- 21 notas de voz (Whisper small en local) + 4 fotos → `docs/NOTAS_VOZ_2026-12-13.md` (17 requisitos y decisiones). Guía de arranque con datos reales → `docs/PUESTA_EN_MARCHA.md`.
+- BD: `agenda`, `obra_tareas`, columnas nuevas en `obras` (ejecución, subcontrata, fin manual, avance manual, parada), `oportunidades` (visita_at, rechazo_aviso), `usuarios.telefono`, `presupuestos.ampliacion_de`; funciones `r4_atlas`, `r4_dias_lab`, `r4_fecha_es`; 22 tablas.
+- Front: `public/agenda.js` nuevo (`R4.A` agenda/tareas y `R4.MC` Mission Control); Planning reescrito; Presupuestos con copia/ampliación/subcontrata; arranque en `DOMContentLoaded`.
+- n8n: «R4 · ATLAS equipo» generado (28 nodos, sin importar ni publicar). Vercel: `/api/agenda-img` nuevo (6 funciones en total).
+- Verifier independiente (Sonnet, worktree propio): APROBADO CON REPAROS → 6 importantes y 12 menores, todos atendidos salvo los de diseño previo (cabecera alta en móvil, botón «Guía» y aviso que tapan). Arreglado: reanudar vuelve al estado anterior (`parada_estado_previo`); pasar a «propia» vacía lo pactado; ligar cita↔solicitud exige `crm`; el webhook público de ATLAS confirma cada mensaje con Evolution antes de actuar; si la BD falla el mensaje sigue a ATLASR4; parada no anterior a la obra; recuperar una visita anulada; ampliación de 0 € no se acepta; «reabrir» vuelve a su punto; teléfonos completos y sin repetir (`r4_tel_norm`); citas personales ajenas = «Ocupado»; Escape y foco en la ventana de la cita; textos sin espacios; `/api/agenda-img` 413/400; y el propio verify (una comprobación del cliente estaba mal escrita y fallaba: el «182/182» inicial era de antes de ese cambio).
+- SIN PROBAR en real (no hay n8n ni Evolution aquí): el flujo «R4 · ATLAS equipo» entero, en especial `POST /chat/findMessages/{instancia}` (confirmación del mensaje; falla cerrado) y `getBase64FromMediaMessage` + whisper. Primera validación: la prueba de los dos móviles.
+- ENTREGADO: `R4-plataforma-v1.9.0.zip`. PENDIENTE de RHC: subirlo a GitHub; después (con navegador enlazado) migrar la BD con «R4 · Setup DB», importar y publicar «R4 · ATLAS equipo», cambiar el webhook de Evolution a `/webhook/atlas-equipo`, poner los teléfonos del equipo y la URL de la plataforma.
+- Respuesta a la pregunta de la nota: «¿qué botón para parar una obra?» → Planning: tocar la barra → **Parar obra**; o 05 · Obras → **Parar obra**.
+
+### Lecciones v1.9
+- El repo es público: ni direcciones de correo personales en MEMORY.md/CLAUDE.md (había dos desde el 24 nov; retiradas en la v1.9, siguen en el historial de GitHub). Antes de empaquetar: `git grep -i '@gmail'`.
+- Un webhook de n8n sin clave + identidad tomada del cuerpo = suplantación (lo vio el Verifier, no el Maker). Si el emisor no puede mandar un secreto, se confirma el dato contra la API de origen con la credencial propia antes de escribir, y se falla cerrado.
+- Tras tocar una comprobación del verify hay que volver a pasar el verify ENTERO antes de citar su cifra: cambié una aserción después de la última pasada y entregué al Verifier un «182/182» que ya no era cierto.
+- Un test que fija el comportamiento equivocado lo blinda: `test_flow` afirmaba que una obra en curso volvía a «planificada» al reanudar. Al escribir una aserción, preguntarse si eso es lo que quiere el usuario, no lo que hace el código.
+- Comparar teléfonos por las últimas 9 cifras confunde números extranjeros con los de R4: número completo normalizado (9 cifras → 34…) y único por persona.
+- Estado que «vuelve» (parar/reanudar) necesita guardar de dónde venía; deducirlo de otros datos falla con datos cargados a mano (obras en curso sin partes).
+- El primer `render()` iba en `setTimeout(0)` y podía adelantarse a `gestion.js`/`presupuestos.js`: `views[sec.id] is not a function` y la app a medias (salía de forma intermitente en Playwright). Arranque en `DOMContentLoaded` + vista «Cargando…» si falta el módulo.
+- `R.P.abrir(id)` / borrador nuevo desde OTRA sección: la primera pintada de Presupuestos reiniciaba `ui` (`ui.modo` sin fijar) y abría el primero de la lista. Fijar `ui.modo` y `ui.auto` al abrir.
+- Todo botón nuevo de un módulo con delegación de eventos hay que añadirlo a la lista de `closest(...)`: «Cancelar y volver» no hacía nada hasta entonces y solo se vio al probarlo en el navegador.
+- Clases CSS cortas chocan: el asa de arrastre no puede llamarse `.gh` (es la cabecera del gantt) → `.gz`.
+- Playwright: `page.goto` al MISMO hash no recarga (el estado de pestañas sigue): usar `page.reload()` para probar persistencia; `:has-text()` no vale dentro de `document.querySelector`; el ratón no hace scroll solo (`scrollIntoViewIfNeeded` antes de arrastrar). Un verify de >2 min hay que lanzarlo en segundo plano.
+- «X % más barato para la subcontrata» se aplica sobre lo que paga el cliente antes de IVA (PEM + ajuste + GG + BI), repartido en los precios unitarios; el total por unidades redondeadas difiere céntimos del −X % exacto.
+- Subcontrata «solo mano de obra»: no enseñar «queda para R4» (incluiría el material que R4 aún tiene que comprar).
+- Imagen sin dependencias: letra rasterizada una vez con Pillow (mapa de 4 bits + zlib en base64, 41 KB) y PNG RGB con `zlib` de Node: 65 ms por imagen, legible en el móvil a 1080 px.
+- Datos de demostración con fechas relativas: si «hoy» cae en domingo, todo lo de «hoy» se amontona en la última columna de la semana → repartir el resto de lunes a viernes.
+
+## Sesión 2026-12-01 · v1.8 / v1.8.1 Mediciones de arquitectos: BC3 · PZH · PDF → Excel · PDF · BC3
 
 - Nota de voz 1 dic (10:36): los arquitectos mandan .bc3 y .pzh; convertir a Excel y PDF dentro de Presupuestos/mediciones; PDF y Excel «más sencillo». → `docs/NOTAS_VOZ_2026-12-01.md`.
 - v1.8 en local sobre v1.7: lector `.bc3` (+ .zip), `.pzh` (BC3 renombrado/zip → se lee; binario Presto → guía + mensaje para pedir el BC3), PDF de mediciones (`public/mediciones-pdf.js`), conversión Excel R4 / BC3 / PDF desde la previa y desde el presupuesto. Sin cambios de BD.
 - Comprobado: npm test 25/25, eval importación 23/23 (ida y vuelta sin pérdidas), verify 111/111 (BD r4verify nueva + seed_demo + seed_gestion_demo).
 - Verifier independiente sobre v1.8: 0 críticos, 5 importantes, 10 menores → todos corregidos (v1.8.1: conversión fiel al `~K`/solo PEM y documento neutro, BC3 con expresiones/posiciones/Σ, PDF con capítulo repetido por página y TCQ, tope 400 capítulos). eval importación 38/38, tests 26/26, verify 107/107.
-- Pendiente: RHC sube `R4-plataforma-v1.8.1.zip` (incluye v1.7 y v1.8); migración de producción (Setup DB, por v1.7); importar el PDF del libro; conseguir un .pzh real y un PDF de mediciones real para afinar.
+- 2026-12-01 · PRODUCCIÓN v1.8.1: GitHub `main` (4ed8277 «Add files via upload») = local salvo archivos ocultos (`.gitignore` antiguo, `.claude/skills/` no se suben por la web). Vercel sirve ?v=1.8.1 (xls.js, mediciones-pdf.js, presupuestos.js y libro-pdf.js idénticos en caracteres). «R4 · Setup DB» renombrado «(esquema v1.8.1 · Libro COAATMCA y mediciones)», query = schema de GitHub raw sin líneas de comentario (sha256 b9ee97b208949d24, 107.292 car.; ensayada antes en una copia v1.6 local dos veces), ejecución 91 OK. Comprobado con flujo temporal de solo lectura (ejecución 92, archivado `9y5nmWktGgmyQmtb`): 20 tablas, GG 9 · BI 15 · IVA 21 (marca presupuesto_ggbi_v17), columnas de desglose en partidas y `presupuesto_lineas.desglose`, summary con `partidas_capitulos` y sin descompuesto, sin actor → auth:false, 7 partidas R4, 0 presupuestos, serie R4-26084. Demo en producción: BC3 con ~K 13/6 → documento de conversión neutro con GG 13 % y BI 6 %.
+- Pendiente: RHC importa el PDF del COAATMCA (Presupuestos → Importar → Libro de la construcción, en su navegador con sesión); conseguir un .pzh real y un PDF de mediciones real para afinar; subir `.gitignore` a mano si quiere las protecciones nuevas en GitHub.
 
 ### Lecciones v1.8
 - `.pzh` = obra de Presto 8–14 en formato propio (binario, comprimido, sin norma publicada; RIB solo documenta exportar a BC3). No inventar un lector sin muestra real: detectar y guiar.
@@ -140,6 +174,8 @@ Memoria persistente del proyecto. Cada sesión termina actualizando este archivo
 
 ## Próximos pasos
 
+0. v1.9 a producción: RHC sube `R4-plataforma-v1.9.0.zip` → «SUBIDO» → migrar BD (Setup DB, debe dar `tablas: 22`) → importar y publicar «R4 · ATLAS equipo» → webhook de Evolution a `/webhook/atlas-equipo` → teléfonos del equipo y «URL de la plataforma» → `eval:atlas` con clave OpenAI → prueba con dos móviles. Después, cargar los datos reales en el orden de `docs/PUESTA_EN_MARCHA.md`.
+0b. Siguiente fase pedida en las notas: envío automático del «no se acepta» desde el Gmail de R4; agenda de la mañana enviada sola por ATLAS; Google Calendar si lo piden.
 1. R4: cargar sus 50–60 partidas (Base R4 o Excel), el CIF y condiciones (Documento y serie) y el libro de precios del año (BC3/Excel).
 2. RHC: entrar con Google como Dirección y dar de alta personal de obra, tarifas y la facturación anual de referencia; secretaría y encargados entran por 02 · Equipo.
 4. R4: precios y fórmula de las partidas estándar (mecanoviga, viga castellana, apuntalamiento) y el checklist de 15 variables de mecanoviga.
