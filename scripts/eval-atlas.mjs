@@ -1,4 +1,4 @@
-// EVAL · ATLAS equipo (WhatsApp → agenda y tareas). Lee eval/atlas-equipo.jsonl.
+// EVAL · ATLAS equipo (WhatsApp → agenda, tareas y vehículos). Lee eval/atlas-equipo.jsonl.
 //   1) SQL (siempre): la acción esperada de cada caso se ejecuta con r4_atlas en Postgres LOCAL (transacción que se deshace)
 //      y se comprueba lo que ATLAS contestaría. Uso: PGDATABASE=r4test node scripts/eval-atlas.mjs
 //   2) IA (solo con OPENAI_API_KEY): el mensaje pasa por el modelo con el prompt de n8n/atlas-equipo-prompt.mjs y la acción
@@ -11,7 +11,8 @@ import { atlasRequestBody, atlasAccion, ATLAS_VERSION, ATLAS_MODEL } from '../n8
 const casos = readFileSync(new URL('../eval/atlas-equipo.jsonl', import.meta.url), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
 const HOY_CASOS = '2026-12-14';
 const CTX = { usuario: { email: 'rafa@r4.test', nombre: 'Rafa', rol: 'direccion' }, hoy: HOY_CASOS, dia_semana: 'lunes', hora: '08:00', personas: ['Joan Vidal', 'Jordi Bauzà', 'Rafa', 'Secretaría R4'],
-  obras: [{ codigo: 'R4-26082', titulo: 'Reparación de cantos de forjado' }, { codigo: '40', titulo: 'Refuerzo de forjados en hotel' }, { codigo: '36', titulo: 'Mecanovigas en forjado de garaje' }] };
+  obras: [{ codigo: 'R4-26082', titulo: 'Reparación de cantos de forjado' }, { codigo: '40', titulo: 'Refuerzo de forjados en hotel' }, { codigo: '36', titulo: 'Mecanovigas en forjado de garaje' }],
+  vehiculos: [{ matricula: '4821DEM', nombre: 'Furgoneta grande' }, { matricula: '7350DEM', nombre: 'Furgoneta pequeña' }] };
 const dia = (s) => new Date(s + 'T12:00:00Z');
 const iso = (d) => d.toISOString().slice(0, 10);
 const hoyReal = new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Madrid' });
@@ -22,7 +23,11 @@ const SEMILLA = `
 INSERT INTO usuarios (email, nombre, rol, estado, telefono) VALUES ('rafa@r4.test', 'Rafa', 'direccion', 'activo', '+34600000001'), ('jordi@r4.test', 'Jordi Bauzà', 'tecnico', 'activo', '600 000 002')
   ON CONFLICT (email) DO UPDATE SET nombre = EXCLUDED.nombre, rol = EXCLUDED.rol, estado = 'activo', telefono = EXCLUDED.telefono;
 UPDATE usuarios SET telefono = NULL WHERE email NOT IN ('rafa@r4.test', 'jordi@r4.test');
-DELETE FROM agenda; DELETE FROM obra_tareas;
+DELETE FROM agenda; DELETE FROM obra_tareas; DELETE FROM vehiculos;
+INSERT INTO vehiculos (matricula, alias, marca, modelo, km, itv_vence, seguro_vence, seguro_tel) VALUES
+  ('4821DEM', 'Furgoneta grande', 'Renault', 'Master', 148650, ${d(12)}, ${d(150)}, '900 000 000'), ('7350DEM', 'Furgoneta pequeña', 'Citroën', 'Berlingo', 86400, ${d(210)}, ${d(200)}, NULL);
+INSERT INTO vehiculo_planes (vehiculo_id, tipo, nombre, cada_km, cada_meses, ultimo_km, ultima_fecha)
+  SELECT id, 'aceite', 'Aceite y filtro de aceite', 15000, 12, 134200, ${d(-330)} FROM vehiculos WHERE matricula = '4821DEM';
 INSERT INTO obras (codigo, titulo, estado) VALUES ('36', 'Mecanovigas en forjado de garaje', 'en_curso'), ('40', 'Refuerzo de forjados en hotel', 'en_curso'), ('R4-26082', 'Reparación de cantos de forjado', 'planificada')
   ON CONFLICT DO NOTHING;
 INSERT INTO obra_tareas (obra_id, texto, created_by) SELECT id, t, 'rafa@r4.test' FROM obras, unnest(ARRAY['Llevar dos borriquetas', 'Avisar al pintor']) t WHERE codigo = '36';

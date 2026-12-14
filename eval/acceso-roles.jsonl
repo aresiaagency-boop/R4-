@@ -184,3 +184,53 @@
 {"caso": "tecnico·agenda_set ligada a una solicitud", "rol": "tecnico", "estado": "activo", "op": "agenda_set", "extra": {"titulo": "Visita de una solicitud", "tipo": "visita", "fecha": "2026-12-15", "hora": "09:30", "oportunidad_id": 999999}, "esperado": "permitido"}
 {"caso": "comercial·agenda_set ligada a una solicitud", "rol": "comercial", "estado": "activo", "op": "agenda_set", "extra": {"titulo": "Visita de una solicitud", "tipo": "visita", "fecha": "2026-12-15", "hora": "09:30", "oportunidad_id": 999999}, "esperado": "permitido"}
 {"caso": "administracion·agenda_set ligada a una solicitud", "rol": "administracion", "estado": "activo", "op": "agenda_set", "extra": {"titulo": "Visita de una solicitud", "tipo": "visita", "fecha": "2026-12-15", "hora": "09:30", "oportunidad_id": 999999}, "esperado": "permitido"}
+{"caso": "direccion·vehiculo_set", "rol": "direccion", "estado": "activo", "op": "vehiculo_set", "extra": {"matricula": "9999 EVA", "alias": "Eval"}, "esperado": "permitido"}
+{"caso": "direccion·vehiculo_km", "rol": "direccion", "estado": "activo", "op": "vehiculo_km", "extra": {"id": 999999, "km": "10"}, "esperado": "permitido"}
+{"caso": "direccion·vehiculo_plan_hecho", "rol": "direccion", "estado": "activo", "op": "vehiculo_plan_hecho", "extra": {"id": 999999}, "esperado": "permitido"}
+{"caso": "direccion·vehiculo_plan_set", "rol": "direccion", "estado": "activo", "op": "vehiculo_plan_set", "extra": {"vehiculo_id": 999999, "nombre": "Eval", "cada_meses": "12"}, "esperado": "permitido"}
+{"caso": "direccion·vehiculo_gasto_add", "rol": "direccion", "estado": "activo", "op": "vehiculo_gasto_add", "extra": {"vehiculo_id": 999999, "concepto": "x", "base": "1"}, "esperado": "permitido"}
+{"caso": "direccion·vehiculo_gasto_del", "rol": "direccion", "estado": "activo", "op": "vehiculo_gasto_del", "extra": {"id": 999999}, "esperado": "permitido"}
+{"caso": "direccion·vehiculo_del", "rol": "direccion", "estado": "activo", "op": "vehiculo_del", "extra": {"id": 999999}, "esperado": "permitido"}
+{"caso": "tecnico·vehiculo_set", "rol": "tecnico", "estado": "activo", "op": "vehiculo_set", "extra": {"matricula": "9999 EVA", "alias": "Eval"}, "esperado": "prohibido"}
+{"caso": "tecnico·vehiculo_km", "rol": "tecnico", "estado": "activo", "op": "vehiculo_km", "extra": {"id": 999999, "km": "10"}, "esperado": "permitido"}
+{"caso": "tecnico·vehiculo_plan_hecho", "rol": "tecnico", "estado": "activo", "op": "vehiculo_plan_hecho", "extra": {"id": 999999}, "esperado": "permitido"}
+{"caso": "tecnico·vehiculo_plan_set", "rol": "tecnico", "estado": "activo", "op": "vehiculo_plan_set", "extra": {"vehiculo_id": 999999, "nombre": "Eval", "cada_meses": "12"}, "esperado": "prohibido"}
+{"caso": "tecnico·vehiculo_gasto_add", "rol": "tecnico", "estado": "activo", "op": "vehiculo_gasto_add", "extra": {"vehiculo_id": 999999, "concepto": "x", "base": "1"}, "esperado": "prohibido"}
+{"caso": "tecnico·vehiculo_gasto_del", "rol": "tecnico", "estado": "activo", "op": "vehiculo_gasto_del", "extra": {"id": 999999}, "esperado": "prohibido"}
+{"caso": "tecnico·vehiculo_del", "rol": "tecnico", "estado": "activo", "op": "vehiculo_del", "extra": {"id": 999999}, "esperado": "prohibido"}
+{"caso": "comercial·vehiculo_set", "rol": "comercial", "estado": "activo", "op": "vehiculo_set", "extra": {"matricula": "9999 EVA", "alias": "Eval"}, "esperado": "prohibido"}
+{"caso": "comercial·vehiculo_km", "rol": "comercial", "estado": "activo", "op": "vehiculo_km", "extra": {"id": 999999, "km": "10"}, "esperado": "prohibido"}
+{"caso": "comercial·vehiculo_plan_hecho", "rol": "comercial", "estado": "activo", "op": "vehiculo_plan_hecho", "extra": {"id": 999999}, "esperado": "prohibido"}
+{"caso": "comercial·vehiculo_plan_set", "rol": "comercial", "estado": "activo", "op": "vehiculo_plan_set", "extra": {"vehiculo_id": 999999, "nombre": "Eval", "cada_meses": "12"}, "esperado": "prohibido"}
+{"caso": "comercial·vehiculo_gasto_add", "rol": "comercial", "estado": "activo", "op": "vehiculo_gasto_add", "extra": {"vehiculo_id": 999999, "concepto": "x", "base": "1"}, "esperado": "prohibido"}
+{"caso": "comercial·vehiculo_gasto_del", "rol": "comercial", "estado": "activo", "op": "vehiculo_gasto_del", "extra": {"id": 999999}, "esperado": "prohibido"}
+{"caso": "comercial·vehiculo_del", "rol": "comercial", "estado": "activo", "op": "vehiculo_del", "extra": {"id": 999999}, "esperado": "prohibido"}
+{"caso": "administracion·vehiculo_set", "rol": "administracion", "estado": "activo", "op": "vehiculo_set", "extra": {"matricula": "9999 EVA", "alias": "Eval"}, "esperado": "permitido"}
+{"caso": "administracion·vehiculo_km", "rol": "administracion", "estado": "activo", "op": "vehiculo_km", "extra": {"id": 999999, "km": "10"}, "esperado": "permitido"}
+{"caso": "administracion·vehiculo_plan_hecho", "rol": "administracion", "estado": "activo", "op": "vehiculo_plan_hecho", "extra": {"id": 999999}, "esperado": "permitido"}
+{"caso": "administracion·vehiculo_plan_set", "rol": "administracion", "estado": "activo", "op": "vehiculo_plan_set", "extra": {"vehiculo_id": 999999, "nombre": "Eval", "cada_meses": "12"}, "esperado": "permitido"}
+{"caso": "administracion·vehiculo_gasto_add", "rol": "administracion", "estado": "activo", "op": "vehiculo_gasto_add", "extra": {"vehiculo_id": 999999, "concepto": "x", "base": "1"}, "esperado": "permitido"}
+{"caso": "administracion·vehiculo_gasto_del", "rol": "administracion", "estado": "activo", "op": "vehiculo_gasto_del", "extra": {"id": 999999}, "esperado": "permitido"}
+{"caso": "administracion·vehiculo_del", "rol": "administracion", "estado": "activo", "op": "vehiculo_del", "extra": {"id": 999999}, "esperado": "permitido"}
+{"caso": "encargado·vehiculo_set", "rol": "encargado", "estado": "activo", "op": "vehiculo_set", "extra": {"matricula": "9999 EVA", "alias": "Eval"}, "esperado": "prohibido"}
+{"caso": "encargado·vehiculo_km", "rol": "encargado", "estado": "activo", "op": "vehiculo_km", "extra": {"id": 999999, "km": "10"}, "esperado": "permitido"}
+{"caso": "encargado·vehiculo_plan_hecho", "rol": "encargado", "estado": "activo", "op": "vehiculo_plan_hecho", "extra": {"id": 999999}, "esperado": "permitido"}
+{"caso": "encargado·vehiculo_plan_set", "rol": "encargado", "estado": "activo", "op": "vehiculo_plan_set", "extra": {"vehiculo_id": 999999, "nombre": "Eval", "cada_meses": "12"}, "esperado": "prohibido"}
+{"caso": "encargado·vehiculo_gasto_add", "rol": "encargado", "estado": "activo", "op": "vehiculo_gasto_add", "extra": {"vehiculo_id": 999999, "concepto": "x", "base": "1"}, "esperado": "prohibido"}
+{"caso": "encargado·vehiculo_gasto_del", "rol": "encargado", "estado": "activo", "op": "vehiculo_gasto_del", "extra": {"id": 999999}, "esperado": "prohibido"}
+{"caso": "encargado·vehiculo_del", "rol": "encargado", "estado": "activo", "op": "vehiculo_del", "extra": {"id": 999999}, "esperado": "prohibido"}
+{"caso": "colaborador·vehiculo_set", "rol": "colaborador", "estado": "activo", "op": "vehiculo_set", "extra": {"matricula": "9999 EVA", "alias": "Eval"}, "esperado": "prohibido"}
+{"caso": "colaborador·vehiculo_km", "rol": "colaborador", "estado": "activo", "op": "vehiculo_km", "extra": {"id": 999999, "km": "10"}, "esperado": "prohibido"}
+{"caso": "colaborador·vehiculo_plan_hecho", "rol": "colaborador", "estado": "activo", "op": "vehiculo_plan_hecho", "extra": {"id": 999999}, "esperado": "prohibido"}
+{"caso": "colaborador·vehiculo_plan_set", "rol": "colaborador", "estado": "activo", "op": "vehiculo_plan_set", "extra": {"vehiculo_id": 999999, "nombre": "Eval", "cada_meses": "12"}, "esperado": "prohibido"}
+{"caso": "colaborador·vehiculo_gasto_add", "rol": "colaborador", "estado": "activo", "op": "vehiculo_gasto_add", "extra": {"vehiculo_id": 999999, "concepto": "x", "base": "1"}, "esperado": "prohibido"}
+{"caso": "colaborador·vehiculo_gasto_del", "rol": "colaborador", "estado": "activo", "op": "vehiculo_gasto_del", "extra": {"id": 999999}, "esperado": "prohibido"}
+{"caso": "colaborador·vehiculo_del", "rol": "colaborador", "estado": "activo", "op": "vehiculo_del", "extra": {"id": 999999}, "esperado": "prohibido"}
+{"caso": "cliente·vehiculo_set", "rol": "cliente", "estado": "activo", "op": "vehiculo_set", "extra": {"matricula": "9999 EVA", "alias": "Eval"}, "esperado": "prohibido"}
+{"caso": "cliente·vehiculo_km", "rol": "cliente", "estado": "activo", "op": "vehiculo_km", "extra": {"id": 999999, "km": "10"}, "esperado": "prohibido"}
+{"caso": "cliente·vehiculo_plan_hecho", "rol": "cliente", "estado": "activo", "op": "vehiculo_plan_hecho", "extra": {"id": 999999}, "esperado": "prohibido"}
+{"caso": "cliente·vehiculo_plan_set", "rol": "cliente", "estado": "activo", "op": "vehiculo_plan_set", "extra": {"vehiculo_id": 999999, "nombre": "Eval", "cada_meses": "12"}, "esperado": "prohibido"}
+{"caso": "cliente·vehiculo_gasto_add", "rol": "cliente", "estado": "activo", "op": "vehiculo_gasto_add", "extra": {"vehiculo_id": 999999, "concepto": "x", "base": "1"}, "esperado": "prohibido"}
+{"caso": "cliente·vehiculo_gasto_del", "rol": "cliente", "estado": "activo", "op": "vehiculo_gasto_del", "extra": {"id": 999999}, "esperado": "prohibido"}
+{"caso": "cliente·vehiculo_del", "rol": "cliente", "estado": "activo", "op": "vehiculo_del", "extra": {"id": 999999}, "esperado": "prohibido"}
+{"caso": "bloqueado·vehiculo_km", "rol": "encargado", "estado": "bloqueado", "op": "vehiculo_km", "extra": {"id": 999999, "km": "10"}, "esperado": "sin_acceso"}

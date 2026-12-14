@@ -368,6 +368,11 @@ CREATE OR REPLACE FUNCTION r4_summary() RETURNS jsonb LANGUAGE sql STABLE AS $fn
          ORDER BY i.created_at DESC LIMIT 100) t),
     'eventos', (SELECT coalesce(jsonb_agg(to_jsonb(t) ORDER BY t.created_at DESC), '[]'::jsonb) FROM (
         SELECT id, agente, nivel, texto, ref, created_at FROM eventos ORDER BY created_at DESC LIMIT 30) t),
+    -- v1.10 · mensajes por día y canal de las dos últimas semanas (hora de Madrid): la gráfica de «ATLAS · control» y su comparación con la semana anterior
+    'serie_mensajes', (SELECT coalesce(jsonb_agg(jsonb_build_object('dia', to_char(g.dia, 'YYYY-MM-DD'), 'gmail', coalesce(x.gmail, 0), 'whatsapp', coalesce(x.whatsapp, 0)) ORDER BY g.dia), '[]'::jsonb)
+        FROM (SELECT generate_series((now() AT TIME ZONE 'Europe/Madrid')::date - 13, (now() AT TIME ZONE 'Europe/Madrid')::date, interval '1 day')::date AS dia) g
+        LEFT JOIN (SELECT (recibido_at AT TIME ZONE 'Europe/Madrid')::date AS dia, count(*) FILTER (WHERE canal = 'gmail') AS gmail, count(*) FILTER (WHERE canal = 'whatsapp') AS whatsapp
+                     FROM mensajes WHERE recibido_at > now() - interval '15 days' GROUP BY 1) x ON x.dia = g.dia),
     'canales', jsonb_build_object(
       'ultimo_gmail',       (SELECT max(recibido_at) FROM mensajes WHERE canal = 'gmail'),
       'ultimo_whatsapp',    (SELECT max(recibido_at) FROM mensajes WHERE canal = 'whatsapp'),
@@ -494,13 +499,15 @@ CREATE OR REPLACE FUNCTION r4_puede(rol text, accion text) RETURNS boolean LANGU
     WHEN 'agenda'           THEN rol IN ('direccion','tecnico','comercial','administracion','encargado')
     WHEN 'agenda_todos'     THEN rol IN ('direccion','administracion')
     WHEN 'tareas'           THEN rol IN ('direccion','tecnico','administracion','encargado')
+    WHEN 'ver_vehiculos'    THEN rol IN ('direccion','tecnico','administracion','encargado')
+    WHEN 'vehiculos'        THEN rol IN ('direccion','administracion')
   END, false)
 $fn$;
 
 CREATE OR REPLACE FUNCTION r4_permisos(rol text) RETURNS jsonb LANGUAGE sql IMMUTABLE AS $fn$
   SELECT jsonb_object_agg(a, r4_puede(rol, a)) FROM unnest(ARRAY['crm','ver_obras','obras','partes','costes_obra','costes','personal',
     'almacen','ver_presupuestos','presupuestos','precios','certificar','aprobar','facturar','config','accesos',
-    'ver_agenda','agenda','agenda_todos','tareas']) a
+    'ver_agenda','agenda','agenda_todos','tareas','ver_vehiculos','vehiculos']) a
 $fn$;
 
 -- Fecha en la que acaba un trabajo de n días laborables que empieza el día d (lunes a viernes)
@@ -710,6 +717,168 @@ CREATE TABLE IF NOT EXISTS obra_tareas (
   hecha_por    text
 );
 CREATE INDEX IF NOT EXISTS obra_tareas_obra_idx ON obra_tareas (obra_id, estado);
+
+-- ---------------------------------------------------------------------
+-- v1.10 · Vehículos de la empresa (notas de voz del 13 dic · docs/NOTAS_VOZ_2026-12-13.md)
+--     Ficha de cada vehículo, avisos de mantenimiento (aceite, filtros… por km o por tiempo), ITV, seguro,
+--     impuesto y contrato, y las facturas de taller para ver el coste del mecánico de cada año.
+-- ---------------------------------------------------------------------
+INSERT INTO r4_config (clave, valor, descripcion) VALUES
+  ('vehiculos_aviso_km',   '1000', 'Vehículos: con cuántos km de antelación avisa un mantenimiento'),
+  ('vehiculos_aviso_dias', '30',   'Vehículos: con cuántos días de antelación avisan la ITV, el seguro y los mantenimientos por fecha'),
+  ('vehiculos_aviso_wa',   'true', 'true/false · si los avisos de vehículos se envían cada mañana al WhatsApp de Dirección (flujo «R4 · Avisos diarios»)')
+ON CONFLICT (clave) DO NOTHING;
+
+CREATE TABLE IF NOT EXISTS vehiculos (
+  id             bigserial PRIMARY KEY,
+  matricula      text NOT NULL,              -- normalizada: mayúsculas, sin espacios ni guiones
+  alias          text,                       -- cómo lo llaman en R4: «la furgoneta grande»
+  marca          text,
+  modelo         text,
+  tipo           text NOT NULL DEFAULT 'furgoneta' CHECK (tipo IN ('furgoneta','turismo','camion','todoterreno','remolque','maquinaria','otro')),
+  combustible    text NOT NULL DEFAULT 'diesel' CHECK (combustible IN ('diesel','gasolina','electrico','hibrido','glp','otro')),
+  anio           int CHECK (anio BETWEEN 1950 AND 2100),
+  bastidor       text,
+  conductor      text,                       -- quién lo lleva habitualmente
+  km             int NOT NULL DEFAULT 0 CHECK (km >= 0),
+  km_fecha       date,
+  estado         text NOT NULL DEFAULT 'activo' CHECK (estado IN ('activo','taller','baja')),
+  tenencia       text NOT NULL DEFAULT 'propio' CHECK (tenencia IN ('propio','renting','leasing','alquiler')),
+  fecha_alta     date,
+  itv_vence      date,
+  seguro_cia     text,
+  seguro_poliza  text,
+  seguro_tel     text,                       -- asistencia en carretera
+  seguro_vence   date,
+  impuesto_vence date,
+  contrato_vence date,                       -- fin del renting, leasing o alquiler
+  notas          text,
+  created_by     text,
+  created_at     timestamptz NOT NULL DEFAULT now(),
+  updated_at     timestamptz NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS vehiculos_matricula_uq ON vehiculos (matricula);
+
+-- Avisos de mantenimiento: cada cuántos km y/o meses toca, y cuándo se hizo por última vez
+CREATE TABLE IF NOT EXISTS vehiculo_planes (
+  id           bigserial PRIMARY KEY,
+  vehiculo_id  bigint NOT NULL REFERENCES vehiculos(id) ON DELETE CASCADE,
+  tipo         text NOT NULL DEFAULT 'otro' CHECK (tipo IN ('aceite','filtro_aire','filtro_combustible','filtro_habitaculo','neumaticos','frenos',
+                 'distribucion','bateria','liquidos','revision','tacografo','extintor','otro')),
+  nombre       text NOT NULL,
+  cada_km      int CHECK (cada_km > 0),
+  cada_meses   int CHECK (cada_meses > 0),
+  ultimo_km    int CHECK (ultimo_km >= 0),
+  ultima_fecha date,
+  activo       boolean NOT NULL DEFAULT true,
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  updated_at   timestamptz NOT NULL DEFAULT now(),
+  CHECK (cada_km IS NOT NULL OR cada_meses IS NOT NULL)
+);
+CREATE INDEX IF NOT EXISTS vehiculo_planes_veh_idx ON vehiculo_planes (vehiculo_id);
+
+-- Facturas y gastos de cada vehículo (taller, neumáticos, ITV, seguro, impuesto, combustible…). «base» va sin IVA
+CREATE TABLE IF NOT EXISTS vehiculo_gastos (
+  id           bigserial PRIMARY KEY,
+  vehiculo_id  bigint NOT NULL REFERENCES vehiculos(id) ON DELETE CASCADE,
+  fecha        date NOT NULL DEFAULT current_date,
+  tipo         text NOT NULL DEFAULT 'taller' CHECK (tipo IN ('taller','neumaticos','itv','seguro','impuesto','combustible','multa','otros')),
+  proveedor    text,
+  factura      text,
+  concepto     text NOT NULL,
+  base         numeric(10,2) NOT NULL CHECK (base >= 0),
+  iva_pct      numeric(5,2) NOT NULL DEFAULT 21 CHECK (iva_pct BETWEEN 0 AND 30),
+  total        numeric(10,2) NOT NULL,
+  km           int CHECK (km >= 0),
+  trabajos     jsonb NOT NULL DEFAULT '[]'::jsonb,   -- qué mantenimientos se hicieron en esta visita (nombres)
+  coste_id     bigint REFERENCES costes(id) ON DELETE SET NULL,   -- su apunte en costes indirectos, si se pidió
+  created_by   text,
+  created_at   timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS vehiculo_gastos_veh_idx ON vehiculo_gastos (vehiculo_id, fecha DESC);
+
+CREATE OR REPLACE FUNCTION r4_matricula(t text) RETURNS text LANGUAGE sql IMMUTABLE AS $fn$
+  SELECT upper(regexp_replace(coalesce(t, ''), '[^A-Za-z0-9]', '', 'g'))
+$fn$;
+-- 1234ABC → 1234 ABC (solo para enseñarla)
+CREATE OR REPLACE FUNCTION r4_matricula_txt(m text) RETURNS text LANGUAGE sql IMMUTABLE AS $fn$
+  SELECT CASE WHEN m ~ '^[0-9]{4}[A-Z]{3}$' THEN left(m, 4) || ' ' || right(m, 3) ELSE m END
+$fn$;
+
+-- Todos los avisos de la flota: mantenimientos (por km o por tiempo) y documentos con fecha (ITV, seguro, impuesto, contrato)
+--   estado: vencido · proximo (dentro del margen de aviso) · al_dia · sin_dato (falta el último cambio o la fecha)
+CREATE OR REPLACE FUNCTION r4_vehiculos_avisos() RETURNS TABLE (vehiculo_id bigint, clase text, ref text, nombre text, estado text,
+  toca_km int, toca_fecha date, faltan_km int, faltan_dias int) LANGUAGE sql STABLE AS $fn$
+  WITH cfg AS (SELECT coalesce(r4_cfg_num('vehiculos_aviso_km'), 1000)::int AS akm, coalesce(r4_cfg_num('vehiculos_aviso_dias'), 30)::int AS adias,
+                      (now() AT TIME ZONE 'Europe/Madrid')::date AS hoy),
+  todo AS (
+    SELECT v.id AS vid, 'plan'::text AS clase, p.id::text AS ref, p.nombre, v.km,
+           p.ultimo_km + p.cada_km AS toca_km, (p.ultima_fecha + make_interval(months => p.cada_meses))::date AS toca_fecha
+      FROM vehiculo_planes p JOIN vehiculos v ON v.id = p.vehiculo_id
+     WHERE p.activo AND v.estado <> 'baja'
+    UNION ALL
+    SELECT v.id, 'doc', d.ref, d.nombre, v.km, NULL::int, d.fecha
+      FROM vehiculos v CROSS JOIN LATERAL (VALUES
+             ('itv', 'ITV', v.itv_vence), ('seguro', 'Seguro', v.seguro_vence), ('impuesto', 'Impuesto de circulación', v.impuesto_vence),
+             ('contrato', CASE v.tenencia WHEN 'propio' THEN 'Fin de contrato' ELSE 'Fin del ' || v.tenencia END, v.contrato_vence)) d(ref, nombre, fecha)
+     WHERE v.estado <> 'baja' AND (d.fecha IS NOT NULL OR (d.ref IN ('itv', 'seguro') AND v.tipo <> 'maquinaria')))
+  SELECT t.vid, t.clase, t.ref, t.nombre,
+         CASE WHEN t.toca_km IS NULL AND t.toca_fecha IS NULL THEN 'sin_dato'
+              WHEN t.toca_km - t.km <= 0 OR t.toca_fecha - cfg.hoy < 0 THEN 'vencido'
+              WHEN t.toca_km - t.km <= cfg.akm OR t.toca_fecha - cfg.hoy <= cfg.adias THEN 'proximo'
+              ELSE 'al_dia' END,
+         t.toca_km, t.toca_fecha, t.toca_km - t.km, t.toca_fecha - cfg.hoy
+    FROM todo t, cfg
+$fn$;
+
+-- Lectura de cuentakilómetros creíble: no baja y no salta de golpe (un cero de más). NULL = vale; si no, el motivo.
+CREATE OR REPLACE FUNCTION r4_km_guarda(antes int, ahora int) RETURNS text LANGUAGE sql IMMUTABLE AS $fn$
+  SELECT CASE WHEN ahora < antes THEN 'ya hay ' || replace(to_char(antes, 'FM999,999,990'), ',', '.') || ' km apuntados y un cuentakilómetros no baja: revisa la cifra'
+              WHEN antes > 0 AND ahora - antes > 150000 THEN 'son ' || replace(to_char(ahora - antes, 'FM999,999,990'), ',', '.') || ' km más que la última lectura ('
+                   || replace(to_char(antes, 'FM999,999,990'), ',', '.') || '): revisa la cifra'
+              WHEN antes = 0 AND ahora > 1500000 THEN 'revisa los kilómetros' END
+$fn$;
+-- Texto que va dentro de un WhatsApp: sin los signos que WhatsApp toma por formato (negrita, cursiva, tachado, código)
+CREATE OR REPLACE FUNCTION r4_wa_txt(t text) RETURNS text LANGUAGE sql IMMUTABLE AS $fn$
+  SELECT nullif(trim(regexp_replace(coalesce(t, ''), '[*_~`]', '', 'g')), '')
+$fn$;
+CREATE OR REPLACE FUNCTION r4_miles(n int) RETURNS text LANGUAGE sql IMMUTABLE AS $fn$
+  SELECT replace(to_char(n, 'FM999,999,990'), ',', '.')
+$fn$;
+
+-- El aviso en una frase (WhatsApp y avisos diarios): «ITV: vencida hace 3 días», «Aceite y filtro de aceite: faltan 400 km»
+CREATE OR REPLACE FUNCTION r4_vehiculo_aviso_txt(nombre text, estado text, faltan_km int, faltan_dias int, toca_fecha date) RETURNS text LANGUAGE sql IMMUTABLE AS $fn$
+  SELECT nombre || ': ' || CASE
+    WHEN estado = 'sin_dato' THEN 'sin fecha apuntada'
+    WHEN faltan_km IS NOT NULL AND faltan_km <= 0 THEN 'pasado por ' || r4_miles(-faltan_km) || ' km'
+    WHEN faltan_dias IS NOT NULL AND faltan_dias < 0 THEN 'venció hace ' || -faltan_dias || CASE WHEN faltan_dias = -1 THEN ' día' ELSE ' días' END
+    ELSE concat_ws(' · ',
+      CASE WHEN faltan_km IS NOT NULL THEN 'faltan ' || r4_miles(faltan_km) || ' km' END,
+      CASE WHEN faltan_dias = 0 THEN 'vence hoy' WHEN faltan_dias IS NOT NULL THEN 'el ' || to_char(toca_fecha, 'DD/MM/YYYY') || ' (' || faltan_dias || CASE WHEN faltan_dias = 1 THEN ' día)' ELSE ' días)' END END)
+    END
+$fn$;
+
+-- Lo que ve la plataforma: cada vehículo con sus avisos calculados y, para quien lleva las facturas, sus gastos
+CREATE OR REPLACE FUNCTION r4_vehiculos_json(con_gastos boolean) RETURNS jsonb LANGUAGE sql STABLE AS $fn$
+  WITH av AS (SELECT * FROM r4_vehiculos_avisos())
+  SELECT coalesce(jsonb_agg(to_jsonb(v) - 'created_by' - 'created_at'
+      || jsonb_build_object(
+        'planes', (SELECT coalesce(jsonb_agg(jsonb_build_object('id', p.id, 'tipo', p.tipo, 'nombre', p.nombre, 'cada_km', p.cada_km, 'cada_meses', p.cada_meses,
+                     'ultimo_km', p.ultimo_km, 'ultima_fecha', p.ultima_fecha, 'activo', p.activo, 'estado', coalesce(a.estado, 'inactivo'),
+                     'toca_km', a.toca_km, 'toca_fecha', a.toca_fecha, 'faltan_km', a.faltan_km, 'faltan_dias', a.faltan_dias) ORDER BY p.activo DESC, p.id), '[]'::jsonb)
+                     FROM vehiculo_planes p LEFT JOIN av a ON a.clase = 'plan' AND a.ref = p.id::text WHERE p.vehiculo_id = v.id),
+        'docs', (SELECT coalesce(jsonb_agg(jsonb_build_object('ref', a.ref, 'nombre', a.nombre, 'estado', a.estado, 'toca_fecha', a.toca_fecha,
+                     'faltan_dias', a.faltan_dias) ORDER BY array_position(ARRAY['itv','seguro','impuesto','contrato'], a.ref)), '[]'::jsonb)
+                     FROM av a WHERE a.clase = 'doc' AND a.vehiculo_id = v.id),
+        'vencidos', (SELECT count(*) FROM av a WHERE a.vehiculo_id = v.id AND a.estado = 'vencido'),
+        'proximos', (SELECT count(*) FROM av a WHERE a.vehiculo_id = v.id AND a.estado = 'proximo'),
+        'sin_dato', (SELECT count(*) FROM av a WHERE a.vehiculo_id = v.id AND a.estado = 'sin_dato'))
+      || CASE WHEN con_gastos THEN jsonb_build_object('gastos', (
+           SELECT coalesce(jsonb_agg(to_jsonb(g) - 'created_at' - 'vehiculo_id' ORDER BY g.fecha DESC, g.id DESC), '[]'::jsonb)
+             FROM (SELECT * FROM vehiculo_gastos x WHERE x.vehiculo_id = v.id ORDER BY x.fecha DESC, x.id DESC LIMIT 400) g)) ELSE '{}'::jsonb END
+      ORDER BY (v.estado = 'baja'), v.id), '[]'::jsonb)
+    FROM vehiculos v
+$fn$;
 
 -- Catálogo de partidas estándar (precio NULL = pendiente de que R4 lo fije)
 CREATE TABLE IF NOT EXISTS partidas (
@@ -1069,7 +1238,7 @@ CREATE OR REPLACE FUNCTION r4_gestion_summary(rol text) RETURNS jsonb LANGUAGE s
     'presupuestos', CASE WHEN r4_puede(rol, 'ver_presupuestos') THEN (
       SELECT coalesce(jsonb_agg(to_jsonb(t) ORDER BY t.updated_at DESC), '[]'::jsonb) FROM (
         SELECT p.id, p.codigo, p.titulo, p.cliente_id, c.nombre AS cliente_nombre, p.oportunidad_id, p.ubicacion, p.ajuste_pct,
-               p.estado, p.obra_id, p.origen, p.autor, p.fecha, p.created_by, p.created_at, p.updated_at, p.ampliacion_de,
+               p.estado, p.obra_id, p.origen, p.autor, p.fecha, p.created_by, p.created_at, p.updated_at, p.ampliacion_de, p.validez_dias,
                r4_presupuesto_totales(p.id) AS totales,
                (SELECT count(*) FROM presupuesto_capitulos k WHERE k.presupuesto_id = p.id) AS capitulos
           FROM presupuestos p LEFT JOIN clientes c ON c.id = p.cliente_id ORDER BY p.updated_at DESC LIMIT 200) t) ELSE '[]'::jsonb END,
@@ -1093,7 +1262,9 @@ CREATE OR REPLACE FUNCTION r4_gestion_summary(rol text) RETURNS jsonb LANGUAGE s
     'tareas', CASE WHEN r4_puede(rol, 'ver_obras') AND rol <> 'colaborador' THEN (
       SELECT coalesce(jsonb_agg(to_jsonb(t) ORDER BY (t.estado = 'hecha'), t.fecha_limite NULLS LAST, t.id), '[]'::jsonb) FROM (
         SELECT id, obra_id, texto, estado, fecha_limite, asignado, origen, created_by, created_at, hecha_at, hecha_por
-          FROM obra_tareas WHERE estado = 'pendiente' OR hecha_at > now() - interval '30 days' ORDER BY id DESC LIMIT 600) t) ELSE '[]'::jsonb END)
+          FROM obra_tareas WHERE estado = 'pendiente' OR hecha_at > now() - interval '30 days' ORDER BY id DESC LIMIT 600) t) ELSE '[]'::jsonb END,
+    -- v1.10 · vehículos con sus avisos; las facturas solo para quien las lleva (Dirección y secretaría)
+    'vehiculos', CASE WHEN r4_puede(rol, 'ver_vehiculos') THEN r4_vehiculos_json(r4_puede(rol, 'vehiculos')) ELSE '[]'::jsonb END)
 $fn$;
 
 -- Portal del cliente: solo SU obra, sus certificaciones y sus presupuestos (sin costes ni márgenes)
@@ -1146,6 +1317,13 @@ DECLARE
   n_new  int;
   n_upd  int;
   q      text;
+  ve     vehiculos%ROWTYPE;
+  v_hoy  date := (now() AT TIME ZONE 'Europe/Madrid')::date;   -- el día en Mallorca (el servidor va en UTC)
+  v_mat  text;
+  v_km   int;
+  v_fec  date;
+  v_gid  bigint;
+  v_cid  bigint;
   sin_permiso jsonb := jsonb_build_object('ok', false, 'forbidden', true, 'error', 'tu rol no permite esta operación');
 BEGIN
   -- ---------- personal de obra ----------
@@ -1511,6 +1689,205 @@ BEGIN
     END IF;
     RETURN jsonb_build_object('ok', true, 'stock', ar.stock, 'aviso', CASE WHEN ar.stock < 0 THEN 'stock negativo: falta registrar una entrada' END);
 
+  -- ---------- vehículos (v1.10) ----------
+  ELSIF v_op = 'vehiculo_set' THEN
+    IF NOT r4_puede(v_rol, 'vehiculos') THEN RETURN sin_permiso; END IF;
+    v_mat := r4_matricula(p->>'matricula');
+    IF v_mat <> '' AND (length(v_mat) < 4 OR length(v_mat) > 12) THEN RETURN jsonb_build_object('ok', false, 'error', 'la matrícula no parece correcta'); END IF;
+    IF nullif(p->>'km', '')::int > 2000000 THEN RETURN jsonb_build_object('ok', false, 'error', 'revisa los kilómetros'); END IF;
+    IF v_mat <> '' AND EXISTS (SELECT 1 FROM vehiculos WHERE matricula = v_mat AND id IS DISTINCT FROM v_id) THEN
+      RETURN jsonb_build_object('ok', false, 'error', 'ya hay un vehículo con la matrícula ' || r4_matricula_txt(v_mat));
+    END IF;
+    IF v_id IS NULL THEN
+      IF v_mat = '' THEN RETURN jsonb_build_object('ok', false, 'error', 'indica la matrícula'); END IF;
+      INSERT INTO vehiculos (matricula, alias, marca, modelo, tipo, combustible, anio, bastidor, conductor, km, km_fecha, estado, tenencia, fecha_alta,
+                             itv_vence, seguro_cia, seguro_poliza, seguro_tel, seguro_vence, impuesto_vence, contrato_vence, notas, created_by)
+      VALUES (v_mat, nullif(left(trim(p->>'alias'), 80), ''), nullif(left(trim(p->>'marca'), 60), ''), nullif(left(trim(p->>'modelo'), 80), ''),
+              coalesce(nullif(p->>'tipo', ''), 'furgoneta'), coalesce(nullif(p->>'combustible', ''), 'diesel'), nullif(p->>'anio', '')::int,
+              nullif(upper(left(trim(p->>'bastidor'), 30)), ''), nullif(left(trim(p->>'conductor'), 80), ''),
+              coalesce(nullif(p->>'km', '')::int, 0), CASE WHEN nullif(p->>'km', '') IS NOT NULL THEN v_hoy END,
+              coalesce(nullif(p->>'estado', ''), 'activo'), coalesce(nullif(p->>'tenencia', ''), 'propio'), nullif(p->>'fecha_alta', '')::date,
+              nullif(p->>'itv_vence', '')::date, nullif(left(trim(p->>'seguro_cia'), 80), ''), nullif(left(trim(p->>'seguro_poliza'), 60), ''),
+              nullif(left(trim(p->>'seguro_tel'), 30), ''), nullif(p->>'seguro_vence', '')::date, nullif(p->>'impuesto_vence', '')::date,
+              nullif(p->>'contrato_vence', '')::date, nullif(left(trim(p->>'notas'), 2000), ''), v_quien)
+      RETURNING * INTO ve;
+      -- Avisos de partida (orientativos: cada uno se ajusta a lo que diga el libro de mantenimiento del vehículo)
+      INSERT INTO vehiculo_planes (vehiculo_id, tipo, nombre, cada_km, cada_meses)
+      SELECT ve.id, x.tipo, x.nombre, x.km, x.meses
+        FROM (VALUES ('aceite', 'Aceite y filtro de aceite', 15000, 12, 'motor'), ('filtro_aire', 'Filtro de aire', 30000, 24, 'motor'),
+                     ('filtro_combustible', 'Filtro de combustible', 40000, 24, 'motor'), ('filtro_habitaculo', 'Filtro de habitáculo', 15000, 12, 'cabina'),
+                     ('frenos', 'Frenos: pastillas y líquido', 30000, 24, 'cabina'), ('neumaticos', 'Neumáticos', 40000, 60, 'todos'),
+                     ('distribucion', 'Correa de distribución', 120000, 60, 'motor')) x(tipo, nombre, km, meses, para)
+       WHERE CASE WHEN ve.tipo = 'remolque' THEN x.para = 'todos'
+                  WHEN ve.tipo = 'maquinaria' THEN x.tipo = 'aceite'
+                  WHEN ve.combustible = 'electrico' THEN x.para IN ('cabina', 'todos')
+                  ELSE true END;
+      IF ve.tipo = 'maquinaria' THEN UPDATE vehiculo_planes SET cada_km = NULL, nombre = 'Aceite y filtros' WHERE vehiculo_id = ve.id; END IF;
+      INSERT INTO eventos (agente, texto, ref) VALUES ('VEHICULOS', 'Vehículo ' || r4_matricula_txt(ve.matricula) || coalesce(' · ' || ve.alias, '')
+        || ' dado de alta (por ' || v_quien || ').', 'vehiculo:' || ve.id);
+      RETURN jsonb_build_object('ok', true, 'id', ve.id, 'matricula', ve.matricula);
+    END IF;
+    SELECT * INTO ve FROM vehiculos WHERE id = v_id;
+    IF NOT FOUND THEN RETURN jsonb_build_object('ok', false, 'error', 'vehículo no encontrado'); END IF;
+    UPDATE vehiculos SET
+      matricula = CASE WHEN v_mat <> '' THEN v_mat ELSE matricula END,
+      alias = CASE WHEN p ? 'alias' THEN nullif(left(trim(p->>'alias'), 80), '') ELSE alias END,
+      marca = CASE WHEN p ? 'marca' THEN nullif(left(trim(p->>'marca'), 60), '') ELSE marca END,
+      modelo = CASE WHEN p ? 'modelo' THEN nullif(left(trim(p->>'modelo'), 80), '') ELSE modelo END,
+      tipo = coalesce(nullif(p->>'tipo', ''), tipo), combustible = coalesce(nullif(p->>'combustible', ''), combustible),
+      anio = CASE WHEN p ? 'anio' THEN nullif(p->>'anio', '')::int ELSE anio END,
+      bastidor = CASE WHEN p ? 'bastidor' THEN nullif(upper(left(trim(p->>'bastidor'), 30)), '') ELSE bastidor END,
+      conductor = CASE WHEN p ? 'conductor' THEN nullif(left(trim(p->>'conductor'), 80), '') ELSE conductor END,
+      km = coalesce(nullif(p->>'km', '')::int, km),
+      km_fecha = CASE WHEN nullif(p->>'km', '') IS NOT NULL AND (p->>'km')::int <> km THEN v_hoy ELSE km_fecha END,
+      estado = coalesce(nullif(p->>'estado', ''), estado), tenencia = coalesce(nullif(p->>'tenencia', ''), tenencia),
+      fecha_alta = CASE WHEN p ? 'fecha_alta' THEN nullif(p->>'fecha_alta', '')::date ELSE fecha_alta END,
+      itv_vence = CASE WHEN p ? 'itv_vence' THEN nullif(p->>'itv_vence', '')::date ELSE itv_vence END,
+      seguro_cia = CASE WHEN p ? 'seguro_cia' THEN nullif(left(trim(p->>'seguro_cia'), 80), '') ELSE seguro_cia END,
+      seguro_poliza = CASE WHEN p ? 'seguro_poliza' THEN nullif(left(trim(p->>'seguro_poliza'), 60), '') ELSE seguro_poliza END,
+      seguro_tel = CASE WHEN p ? 'seguro_tel' THEN nullif(left(trim(p->>'seguro_tel'), 30), '') ELSE seguro_tel END,
+      seguro_vence = CASE WHEN p ? 'seguro_vence' THEN nullif(p->>'seguro_vence', '')::date ELSE seguro_vence END,
+      impuesto_vence = CASE WHEN p ? 'impuesto_vence' THEN nullif(p->>'impuesto_vence', '')::date ELSE impuesto_vence END,
+      contrato_vence = CASE WHEN p ? 'contrato_vence' THEN nullif(p->>'contrato_vence', '')::date ELSE contrato_vence END,
+      notas = CASE WHEN p ? 'notas' THEN nullif(left(trim(p->>'notas'), 2000), '') ELSE notas END,
+      updated_at = now()
+     WHERE id = v_id;
+    RETURN jsonb_build_object('ok', true, 'id', v_id);
+
+  ELSIF v_op = 'vehiculo_del' THEN      -- solo un alta equivocada: con facturas apuntadas se da de baja, no se borra
+    IF NOT r4_puede(v_rol, 'vehiculos') THEN RETURN sin_permiso; END IF;
+    IF EXISTS (SELECT 1 FROM vehiculo_gastos WHERE vehiculo_id = v_id) THEN
+      RETURN jsonb_build_object('ok', false, 'error', 'este vehículo tiene facturas apuntadas: márcalo como «De baja» para conservar su historial');
+    END IF;
+    DELETE FROM vehiculos WHERE id = v_id;
+    IF NOT FOUND THEN RETURN jsonb_build_object('ok', false, 'error', 'vehículo no encontrado'); END IF;
+    RETURN jsonb_build_object('ok', true, 'id', v_id);
+
+  ELSIF v_op = 'vehiculo_km' THEN       -- lectura del cuentakilómetros: la apunta quien lleva el vehículo (los avisos por km dependen de ella)
+    IF NOT r4_puede(v_rol, 'ver_vehiculos') THEN RETURN sin_permiso; END IF;
+    SELECT * INTO ve FROM vehiculos WHERE id = v_id;
+    IF NOT FOUND THEN RETURN jsonb_build_object('ok', false, 'error', 'vehículo no encontrado'); END IF;
+    v_km := (p->>'km')::int;
+    v_fec := coalesce(nullif(p->>'fecha', '')::date, v_hoy);
+    IF v_fec > v_hoy THEN RETURN jsonb_build_object('ok', false, 'error', 'la fecha de la lectura no puede ser futura'); END IF;
+    IF v_km > 2000000 THEN RETURN jsonb_build_object('ok', false, 'error', 'revisa los kilómetros'); END IF;
+    IF NOT (coalesce((p->>'corregir')::boolean, false) AND r4_puede(v_rol, 'vehiculos')) THEN
+      v_due := r4_km_guarda(ve.km, v_km);
+      IF v_due IS NOT NULL THEN RETURN jsonb_build_object('ok', false, 'error', v_due); END IF;
+    END IF;
+    UPDATE vehiculos SET km = v_km, km_fecha = v_fec, updated_at = now() WHERE id = v_id;
+    IF v_km <> ve.km THEN   -- queda a la vista quién apuntó qué (Dirección o secretaría pueden corregirlo)
+      INSERT INTO eventos (agente, texto, ref) VALUES ('VEHICULOS', r4_matricula_txt(ve.matricula) || ' marca ' || r4_miles(v_km) || ' km (antes ' || r4_miles(ve.km)
+        || ') · apuntado por ' || v_quien || '.', 'vehiculo:' || ve.id);
+    END IF;
+    RETURN jsonb_build_object('ok', true, 'id', v_id, 'km', v_km,
+      'avisos', (SELECT count(*) FROM r4_vehiculos_avisos() a WHERE a.vehiculo_id = v_id AND a.estado IN ('vencido', 'proximo')));
+
+  ELSIF v_op = 'vehiculo_plan_set' THEN
+    IF NOT r4_puede(v_rol, 'vehiculos') THEN RETURN sin_permiso; END IF;
+    IF nullif(p->>'ultima_fecha', '')::date > v_hoy THEN RETURN jsonb_build_object('ok', false, 'error', 'la fecha del último cambio no puede ser futura'); END IF;
+    IF nullif(p->>'ultimo_km', '')::int > 2000000 THEN RETURN jsonb_build_object('ok', false, 'error', 'revisa los kilómetros'); END IF;
+    IF v_id IS NULL THEN
+      IF NOT EXISTS (SELECT 1 FROM vehiculos WHERE id = nullif(p->>'vehiculo_id', '')::bigint) THEN RETURN jsonb_build_object('ok', false, 'error', 'vehículo no encontrado'); END IF;
+      IF nullif(p->>'cada_km', '') IS NULL AND nullif(p->>'cada_meses', '') IS NULL THEN
+        RETURN jsonb_build_object('ok', false, 'error', 'indica cada cuántos km o cada cuántos meses toca');
+      END IF;
+      INSERT INTO vehiculo_planes (vehiculo_id, tipo, nombre, cada_km, cada_meses, ultimo_km, ultima_fecha)
+      VALUES ((p->>'vehiculo_id')::bigint, coalesce(nullif(p->>'tipo', ''), 'otro'), left(trim(p->>'nombre'), 80), nullif(p->>'cada_km', '')::int,
+              nullif(p->>'cada_meses', '')::int, nullif(p->>'ultimo_km', '')::int, nullif(p->>'ultima_fecha', '')::date)
+      RETURNING id INTO v_id;
+    ELSE
+      UPDATE vehiculo_planes SET
+        nombre = coalesce(nullif(left(trim(p->>'nombre'), 80), ''), nombre), tipo = coalesce(nullif(p->>'tipo', ''), tipo),
+        cada_km = CASE WHEN p ? 'cada_km' THEN nullif(p->>'cada_km', '')::int ELSE cada_km END,
+        cada_meses = CASE WHEN p ? 'cada_meses' THEN nullif(p->>'cada_meses', '')::int ELSE cada_meses END,
+        ultimo_km = CASE WHEN p ? 'ultimo_km' THEN nullif(p->>'ultimo_km', '')::int ELSE ultimo_km END,
+        ultima_fecha = CASE WHEN p ? 'ultima_fecha' THEN nullif(p->>'ultima_fecha', '')::date ELSE ultima_fecha END,
+        activo = coalesce((p->>'activo')::boolean, activo), updated_at = now()
+       WHERE id = v_id;
+      IF NOT FOUND THEN RETURN jsonb_build_object('ok', false, 'error', 'aviso no encontrado'); END IF;
+    END IF;
+    RETURN jsonb_build_object('ok', true, 'id', v_id);
+
+  ELSIF v_op = 'vehiculo_plan_del' THEN
+    IF NOT r4_puede(v_rol, 'vehiculos') THEN RETURN sin_permiso; END IF;
+    DELETE FROM vehiculo_planes WHERE id = v_id;
+    IF NOT FOUND THEN RETURN jsonb_build_object('ok', false, 'error', 'aviso no encontrado'); END IF;
+    RETURN jsonb_build_object('ok', true, 'id', v_id);
+
+  ELSIF v_op = 'vehiculo_plan_hecho' THEN   -- «hecho»: el aviso vuelve a contar desde estos km y esta fecha
+    IF NOT r4_puede(v_rol, 'ver_vehiculos') THEN RETURN sin_permiso; END IF;
+    SELECT v.* INTO ve FROM vehiculos v JOIN vehiculo_planes pl ON pl.vehiculo_id = v.id WHERE pl.id = v_id;
+    IF NOT FOUND THEN RETURN jsonb_build_object('ok', false, 'error', 'aviso no encontrado'); END IF;
+    v_km := coalesce(nullif(p->>'km', '')::int, ve.km);
+    v_fec := coalesce(nullif(p->>'fecha', '')::date, v_hoy);
+    IF v_fec > v_hoy THEN RETURN jsonb_build_object('ok', false, 'error', 'la fecha no puede ser futura'); END IF;
+    IF v_km > ve.km AND NOT r4_puede(v_rol, 'vehiculos') THEN   -- al subir el cuentakilómetros vale la misma guarda que en «Apuntar km»
+      v_due := r4_km_guarda(ve.km, v_km);
+      IF v_due IS NOT NULL THEN RETURN jsonb_build_object('ok', false, 'error', v_due); END IF;
+    END IF;
+    IF v_km > 2000000 THEN RETURN jsonb_build_object('ok', false, 'error', 'revisa los kilómetros'); END IF;
+    IF NOT r4_puede(v_rol, 'vehiculos') AND v_km < coalesce((SELECT pl.ultimo_km FROM vehiculo_planes pl WHERE pl.id = v_id), 0) THEN
+      RETURN jsonb_build_object('ok', false, 'error', 'ese aviso ya se hizo a los ' || r4_miles((SELECT pl.ultimo_km FROM vehiculo_planes pl WHERE pl.id = v_id)) || ' km: el cambio nuevo no puede tener menos');
+    END IF;
+    UPDATE vehiculo_planes SET ultimo_km = v_km, ultima_fecha = v_fec, updated_at = now() WHERE id = v_id RETURNING nombre INTO v_nuevo;
+    IF v_km > ve.km THEN UPDATE vehiculos SET km = v_km, km_fecha = v_fec, updated_at = now() WHERE id = ve.id; END IF;
+    INSERT INTO eventos (agente, texto, ref) VALUES ('VEHICULOS', r4_matricula_txt(ve.matricula) || ' · hecho: ' || v_nuevo || ' a los ' || r4_miles(v_km)
+      || ' km (por ' || v_quien || ').', 'vehiculo:' || ve.id);
+    RETURN jsonb_build_object('ok', true, 'id', v_id, 'vehiculo_id', ve.id);
+
+  ELSIF v_op = 'vehiculo_gasto_add' THEN    -- factura de taller, neumáticos, ITV, seguro… y lo que se hizo en esa visita
+    IF NOT r4_puede(v_rol, 'vehiculos') THEN RETURN sin_permiso; END IF;
+    SELECT * INTO ve FROM vehiculos WHERE id = nullif(p->>'vehiculo_id', '')::bigint;
+    IF NOT FOUND THEN RETURN jsonb_build_object('ok', false, 'error', 'vehículo no encontrado'); END IF;
+    v_fec := coalesce(nullif(p->>'fecha', '')::date, v_hoy);
+    v_km := nullif(p->>'km', '')::int;
+    IF v_fec > v_hoy THEN RETURN jsonb_build_object('ok', false, 'error', 'la fecha de la factura no puede ser futura'); END IF;
+    IF v_km > 2000000 OR (v_km > ve.km AND r4_km_guarda(ve.km, v_km) IS NOT NULL) THEN RETURN jsonb_build_object('ok', false, 'error', 'revisa los kilómetros de la factura'); END IF;
+    IF v_km < ve.km - 2000 AND ve.km_fecha IS NOT NULL AND v_fec >= ve.km_fecha THEN   -- más reciente que la última lectura y con bastantes menos km: casi seguro un error al teclear
+      RETURN jsonb_build_object('ok', false, 'error', 'la factura dice ' || r4_miles(v_km) || ' km y el vehículo ya marcaba ' || r4_miles(ve.km) || ' el ' || to_char(ve.km_fecha, 'DD/MM/YYYY') || ': revisa los km');
+    END IF;
+    INSERT INTO vehiculo_gastos (vehiculo_id, fecha, tipo, proveedor, factura, concepto, base, iva_pct, total, km, trabajos, created_by)
+    VALUES (ve.id, v_fec, coalesce(nullif(p->>'tipo', ''), 'taller'), nullif(left(trim(p->>'proveedor'), 120), ''), nullif(left(trim(p->>'factura'), 60), ''),
+            left(trim(p->>'concepto'), 300), (p->>'base')::numeric, coalesce(nullif(p->>'iva_pct', '')::numeric, 21),
+            round((p->>'base')::numeric * (1 + coalesce(nullif(p->>'iva_pct', '')::numeric, 21) / 100), 2), v_km,
+            coalesce((SELECT jsonb_agg(pl.nombre ORDER BY pl.id) FROM vehiculo_planes pl
+                       WHERE pl.vehiculo_id = ve.id AND pl.id IN (SELECT e::bigint FROM jsonb_array_elements_text(coalesce(p->'planes', '[]'::jsonb)) e)), '[]'::jsonb),
+            v_quien)
+    RETURNING id INTO v_gid;
+    -- lo que se hizo en esta visita vuelve a contar desde aquí (una factura antigua no pisa un cambio más reciente)
+    -- (sin km en la factura: los de ahora si es de esta semana; si es más antigua, se dejan sin dato en vez de heredar los de otra fecha)
+    UPDATE vehiculo_planes pl SET ultimo_km = coalesce(v_km, CASE WHEN v_fec >= v_hoy - 7 THEN ve.km END), ultima_fecha = v_fec, updated_at = now()
+     WHERE pl.vehiculo_id = ve.id AND pl.id IN (SELECT e::bigint FROM jsonb_array_elements_text(coalesce(p->'planes', '[]'::jsonb)) e)
+       AND (pl.ultima_fecha IS NULL OR pl.ultima_fecha <= v_fec);
+    IF v_km IS NOT NULL AND v_km > ve.km THEN UPDATE vehiculos SET km = v_km, km_fecha = v_fec, updated_at = now() WHERE id = ve.id; END IF;
+    -- ITV pasada, seguro renovado o impuesto pagado: su nuevo vencimiento
+    IF nullif(p->>'vence', '') IS NOT NULL THEN
+      -- solo hacia delante: una factura antigua apuntada después no retrasa una fecha que ya estaba renovada
+      UPDATE vehiculos SET itv_vence = CASE WHEN p->>'tipo' = 'itv' THEN greatest(coalesce(itv_vence, (p->>'vence')::date), (p->>'vence')::date) ELSE itv_vence END,
+             seguro_vence = CASE WHEN p->>'tipo' = 'seguro' THEN greatest(coalesce(seguro_vence, (p->>'vence')::date), (p->>'vence')::date) ELSE seguro_vence END,
+             impuesto_vence = CASE WHEN p->>'tipo' = 'impuesto' THEN greatest(coalesce(impuesto_vence, (p->>'vence')::date), (p->>'vence')::date) ELSE impuesto_vence END, updated_at = now()
+       WHERE id = ve.id;
+    END IF;
+    -- también a costes indirectos (categoría Vehículos), para que el beneficio real lo tenga en cuenta
+    IF coalesce((p->>'a_costes')::boolean, false) AND r4_puede(v_rol, 'costes') AND (p->>'base')::numeric > 0 THEN
+      INSERT INTO costes (tipo, categoria, concepto, proveedor, importe, fecha, periodicidad, origen, documento, created_by)
+      VALUES ('indirecto', 'vehiculo', left('Vehículo ' || r4_matricula_txt(ve.matricula) || ' · ' || trim(p->>'concepto'), 300), nullif(left(trim(p->>'proveedor'), 120), ''),
+              (p->>'base')::numeric, v_fec, 'puntual', 'manual', nullif(left(trim(p->>'factura'), 60), ''), v_quien)
+      RETURNING id INTO v_cid;
+      UPDATE vehiculo_gastos SET coste_id = v_cid WHERE id = v_gid;
+    END IF;
+    INSERT INTO eventos (agente, texto, ref) VALUES ('VEHICULOS', r4_matricula_txt(ve.matricula) || ' · factura apuntada: ' || left(trim(p->>'concepto'), 80)
+      || coalesce(' (' || nullif(left(trim(p->>'proveedor'), 60), '') || ')', '') || '.', 'vehiculo:' || ve.id);
+    RETURN jsonb_build_object('ok', true, 'id', v_gid, 'vehiculo_id', ve.id, 'coste_id', v_cid);
+
+  ELSIF v_op = 'vehiculo_gasto_del' THEN
+    IF NOT r4_puede(v_rol, 'vehiculos') THEN RETURN sin_permiso; END IF;
+    DELETE FROM vehiculo_gastos WHERE id = v_id RETURNING coste_id INTO v_cid;
+    IF NOT FOUND THEN RETURN jsonb_build_object('ok', false, 'error', 'factura no encontrada'); END IF;
+    IF v_cid IS NOT NULL THEN DELETE FROM costes WHERE id = v_cid; END IF;
+    RETURN jsonb_build_object('ok', true, 'id', v_id);
+
   -- ---------- certificaciones ----------
   ELSIF v_op = 'cert_set' THEN
     IF NOT r4_puede(v_rol, 'certificar') THEN RETURN sin_permiso; END IF;
@@ -1842,7 +2219,8 @@ DECLARE
   permitidas text[] := ARRAY['evolution_url','evolution_instancia','wa_destino_direccion','wa_campos','eco_activo','gmail_cuenta','plataforma_url',
                              'objetivo_beneficio','umbral_ci','coste_jornada_oficial','coste_jornada_peon','dias_nomina','correo_materiales','ventas_anuales_ref',
                              'presupuesto_ultimo','presupuesto_iva','presupuesto_gg','presupuesto_bi','presupuesto_validez','presupuesto_condiciones',
-                             'empresa_nombre','empresa_cif','empresa_direccion','empresa_telefonos','empresa_email','empresa_web','solicitud_rechazo_texto'];
+                             'empresa_nombre','empresa_cif','empresa_direccion','empresa_telefonos','empresa_email','empresa_web','solicitud_rechazo_texto',
+                             'vehiculos_aviso_km','vehiculos_aviso_dias','vehiculos_aviso_wa'];
   v_actor text := lower(coalesce(p->'actor'->>'email', ''));
   v_via   text := coalesce(p->'actor'->>'via', '');
   v_rol   text;
@@ -1907,7 +2285,7 @@ BEGIN
   IF v_op = 'summary' THEN
     res := r4_summary();
     IF NOT r4_puede(v_rol, 'crm') THEN   -- encargado y colaborador: nada del CRM ni de la Bandeja
-      res := res - 'mensajes' - 'clientes' - 'oportunidades' - 'inmuebles'
+      res := res - 'mensajes' - 'clientes' - 'oportunidades' - 'inmuebles' - 'serie_mensajes'
              || jsonb_build_object('kpis', '{}'::jsonb, 'canales', '{}'::jsonb);
     END IF;
     IF r4_puede(v_rol, 'crm') THEN   -- recorrido de cada solicitud: su último presupuesto y la obra que abrió (v1.9)
@@ -2098,7 +2476,10 @@ DECLARE
   r       record;
   filas   jsonb := '[]'::jsonb;
   lineas  text := '';
-  ayuda   text := E'Soy ATLAS. Puedo llevarte la agenda y las tareas de obra:\n• «Apunta visita con el arquitecto mañana a las 9:30 en Son Ferriol»\n• «¿Qué tengo hoy?» · «Agenda de la semana»\n• «Anula la cita de mañana a las 9:30»\n• «Tarea para la obra 36: llevar dos borriquetas»\n• «¿Qué tareas tiene la obra 36?» · «Hecha la 2 de la obra 36»';
+  v_veh   bigint;
+  vh      vehiculos%ROWTYPE;
+  v_cab   text;
+  ayuda   text := E'Soy ATLAS. Puedo llevarte la agenda, las tareas de obra y los vehículos:\n• «Apunta visita con el arquitecto mañana a las 9:30 en Son Ferriol»\n• «¿Qué tengo hoy?» · «Agenda de la semana»\n• «Anula la cita de mañana a las 9:30»\n• «Tarea para la obra 36: llevar dos borriquetas»\n• «¿Qué tareas tiene la obra 36?» · «Hecha la 2 de la obra 36»\n• «¿Cómo están los vehículos?» · «La 1234 ABC tiene 85.300 km»';
   dice    text;
 BEGIN
   IF length(v_tel) < 10 THEN RETURN jsonb_build_object('ok', true, 'equipo', false); END IF;
@@ -2117,6 +2498,8 @@ BEGIN
                   FROM (SELECT id, codigo, titulo FROM obras WHERE estado IN ('planificada','en_curso','parada') ORDER BY id DESC LIMIT 40) x),
       'personas', (SELECT coalesce(jsonb_agg(coalesce(nullif(x.nombre, ''), x.email) ORDER BY x.nombre), '[]'::jsonb)
                      FROM usuarios x WHERE x.estado = 'activo' AND x.rol IN ('direccion','tecnico','comercial','administracion','encargado')),
+      'vehiculos', CASE WHEN r4_puede(u.rol, 'ver_vehiculos') THEN (SELECT coalesce(jsonb_agg(jsonb_build_object('matricula', x.matricula,
+                     'nombre', coalesce(x.alias, concat_ws(' ', x.marca, x.modelo))) ORDER BY x.id), '[]'::jsonb) FROM vehiculos x WHERE x.estado <> 'baja') ELSE '[]'::jsonb END,
       -- a dónde contesta el flujo: Evolution (la apikey vive solo en la credencial de n8n) y la plataforma que dibuja la imagen de la agenda
       'wa', (SELECT jsonb_build_object('url', rtrim(coalesce(max(valor) FILTER (WHERE clave = 'evolution_url'), ''), '/'),
                                        'instancia', coalesce(max(valor) FILTER (WHERE clave = 'evolution_instancia'), ''),
@@ -2275,6 +2658,70 @@ BEGIN
         'respuesta', '📋 *Tareas pendientes' || CASE WHEN o.id IS NOT NULL THEN ' · obra ' || o.codigo || ' (' || left(o.titulo, 40) || ')' ELSE '' END || '*'
           || CASE WHEN k = 0 THEN E'\nNinguna pendiente.' ELSE lineas END);
     END IF;
+
+  -- ---------- vehículos (v1.10): avisos de mantenimiento y lectura de km ----------
+  ELSIF v_tipo IN ('vehiculos_consultar', 'vehiculo_km') THEN
+    IF NOT r4_puede(u.rol, 'ver_vehiculos') THEN RETURN jsonb_build_object('ok', true, 'equipo', true, 'respuesta', 'Tu acceso no incluye los vehículos.'); END IF;
+    v_txt := trim(regexp_replace(coalesce(a->>'vehiculo', ''), '[%_\\]', '', 'g'));   -- sin comodines de LIKE ni barra invertida
+    v_veh := NULL;
+    IF v_txt <> '' THEN
+      SELECT count(*), min(x.id) INTO n, v_veh FROM vehiculos x WHERE x.estado <> 'baja'
+         AND ((length(r4_matricula(v_txt)) >= 4 AND x.matricula = r4_matricula(v_txt))
+              OR (length(regexp_replace(v_txt, '[^0-9]', '', 'g')) >= 3 AND x.matricula LIKE '%' || regexp_replace(v_txt, '[^0-9]', '', 'g') || '%')
+              OR (length(v_txt) >= 3 AND concat_ws(' ', x.alias, x.marca, x.modelo) ILIKE '%' || v_txt || '%'));
+      IF n <> 1 THEN v_veh := NULL; END IF;
+    ELSIF trim(coalesce(a->>'vehiculo', '')) = '' AND (SELECT count(*) FROM vehiculos x WHERE x.estado <> 'baja') = 1 THEN
+      SELECT x.id INTO v_veh FROM vehiculos x WHERE x.estado <> 'baja';   -- solo si no dijo ninguno: «%%%» no es «el único que hay»
+    END IF;
+    v_cab := coalesce((SELECT string_agg(E'\n• ' || r4_matricula_txt(y.matricula) || coalesce(' · ' || r4_wa_txt(coalesce(y.alias, concat_ws(' ', y.marca, y.modelo))), ''), '' ORDER BY y.id)
+                         FROM vehiculos y WHERE y.estado <> 'baja'), ' ninguno todavía.');
+    IF v_veh IS NULL AND (v_txt <> '' OR v_tipo = 'vehiculo_km') THEN
+      RETURN jsonb_build_object('ok', true, 'equipo', true, 'respuesta', CASE WHEN v_txt = '' THEN '¿De qué vehículo? Dime la matrícula.' ELSE 'No sé qué vehículo es «' || left(v_txt, 40) || '». Dime la matrícula.' END
+        || ' Vehículos de R4:' || v_cab);
+    END IF;
+
+    IF v_tipo = 'vehiculo_km' THEN
+      IF coalesce(a->>'km', '') !~ '^[0-9]{1,7}$' THEN
+        RETURN jsonb_build_object('ok', true, 'equipo', true, 'respuesta', '¿Cuántos kilómetros marca? Ejemplo: «la 1234 ABC tiene 85.300 km».');
+      END IF;
+      SELECT * INTO vh FROM vehiculos WHERE id = v_veh;
+      k := (a->>'km')::int;
+      IF k > 2000000 OR r4_km_guarda(vh.km, k) IS NOT NULL THEN
+        RETURN jsonb_build_object('ok', true, 'equipo', true, 'respuesta', r4_matricula_txt(vh.matricula) || ': ' || coalesce(r4_km_guarda(vh.km, k), 'revisa los kilómetros') || '.');
+      END IF;
+      UPDATE vehiculos SET km = k, km_fecha = hoy, updated_at = now() WHERE id = v_veh;
+      FOR r IN SELECT x.* FROM r4_vehiculos_avisos() x WHERE x.vehiculo_id = v_veh AND x.estado IN ('vencido', 'proximo')
+                ORDER BY (x.estado = 'vencido') DESC, x.faltan_dias NULLS LAST, x.faltan_km NULLS LAST LOOP
+        lineas := lineas || E'\n' || CASE WHEN r.estado = 'vencido' THEN '⛔ ' ELSE '⚠️ ' END || r4_vehiculo_aviso_txt(coalesce(r4_wa_txt(r.nombre), 'Aviso'), r.estado, r.faltan_km, r.faltan_dias, r.toca_fecha);
+      END LOOP;
+      INSERT INTO eventos (agente, texto, ref) VALUES ('ATLAS', 'Km por WhatsApp de ' || dice || ': ' || r4_matricula_txt(vh.matricula) || ' marca ' || r4_miles(k) || ' km.', 'vehiculo:' || v_veh);
+      RETURN jsonb_build_object('ok', true, 'equipo', true, 'accion', v_tipo, 'id', v_veh,
+        'respuesta', '✅ *' || r4_matricula_txt(vh.matricula) || '* · ' || r4_miles(k) || ' km apuntados.' || CASE WHEN lineas = '' THEN E'\nSin avisos de mantenimiento.' ELSE lineas END);
+    END IF;
+
+    -- vehiculos_consultar: lo vencido y lo próximo de toda la flota, o la ficha rápida de un vehículo
+    k := 0; v_obra := '';
+    FOR r IN SELECT v.matricula, coalesce(v.alias, concat_ws(' ', v.marca, v.modelo)) AS nom, v.km AS vkm, x.*
+               FROM r4_vehiculos_avisos() x JOIN vehiculos v ON v.id = x.vehiculo_id
+              WHERE x.estado IN ('vencido', 'proximo') AND (v_veh IS NULL OR v.id = v_veh)
+              ORDER BY v.id, (x.estado = 'vencido') DESC, x.faltan_dias NULLS LAST, x.faltan_km NULLS LAST LOOP
+      IF v_veh IS NULL AND v_obra IS DISTINCT FROM r.matricula THEN
+        v_obra := r.matricula;
+        lineas := lineas || E'\n*' || r4_matricula_txt(r.matricula) || coalesce(' · ' || r4_wa_txt(r.nom), '') || '* (' || r4_miles(r.vkm) || ' km)';
+      END IF;
+      lineas := lineas || E'\n' || CASE WHEN r.estado = 'vencido' THEN '⛔ ' ELSE '⚠️ ' END || r4_vehiculo_aviso_txt(coalesce(r4_wa_txt(r.nombre), 'Aviso'), r.estado, r.faltan_km, r.faltan_dias, r.toca_fecha);
+      k := k + 1;
+    END LOOP;
+    IF v_veh IS NOT NULL THEN
+      SELECT * INTO vh FROM vehiculos WHERE id = v_veh;
+      RETURN jsonb_build_object('ok', true, 'equipo', true, 'accion', v_tipo, 'avisos', k,
+        'respuesta', '🚐 *' || r4_matricula_txt(vh.matricula) || coalesce(' · ' || r4_wa_txt(coalesce(vh.alias, concat_ws(' ', vh.marca, vh.modelo))), '') || '*'
+          || E'\n' || r4_miles(vh.km) || ' km' || coalesce(' · ITV hasta el ' || to_char(vh.itv_vence, 'DD/MM/YYYY'), '') || coalesce(' · seguro hasta el ' || to_char(vh.seguro_vence, 'DD/MM/YYYY'), '')
+          || coalesce(E'\nAsistencia: ' || vh.seguro_tel, '')
+          || CASE WHEN k = 0 THEN E'\n✅ Sin avisos: todo al día.' ELSE lineas END);
+    END IF;
+    RETURN jsonb_build_object('ok', true, 'equipo', true, 'accion', v_tipo, 'avisos', k,
+      'respuesta', '🚐 *Vehículos de R4 · avisos*' || CASE WHEN k = 0 THEN E'\n✅ Sin avisos: ' || (SELECT count(*) FROM vehiculos x WHERE x.estado <> 'baja') || ' vehículos al día.' ELSE lineas END);
   END IF;
 
   RETURN jsonb_build_object('ok', true, 'equipo', true, 'accion', 'ayuda', 'respuesta', ayuda);
@@ -2283,7 +2730,81 @@ EXCEPTION WHEN data_exception OR integrity_constraint_violation THEN
 END
 $fn$;
 
+-- ---------------------------------------------------------------------
+-- v1.10 · Avisos que salen solos cada mañana al WhatsApp de Dirección (flujo «R4 · Avisos diarios»). Hoy: vehículos.
+--     Para no repetir lo mismo a diario: se envía cuando cambia lo que hay que avisar y, si sigue igual, cada lunes.
+--     En dos tiempos: r4_avisos_diarios() PREPARA el mensaje (no apunta nada) y, cuando Evolution lo ha aceptado, el flujo llama
+--     a r4_avisos_diarios('{"op":"enviado","huella":"…"}'). Si el envío falla, al día siguiente se vuelve a intentar.
+-- ---------------------------------------------------------------------
+DROP FUNCTION IF EXISTS r4_avisos_diarios();
+CREATE OR REPLACE FUNCTION r4_avisos_diarios(p jsonb DEFAULT '{}'::jsonb) RETURNS jsonb LANGUAGE plpgsql AS $fn$
+DECLARE
+  cfg    jsonb := r4_cfg();
+  hoy    date := (now() AT TIME ZONE 'Europe/Madrid')::date;
+  r      record;
+  txt    text := '';
+  cab    text := '';
+  n_v    int := 0;
+  n_p    int := 0;
+  huella text := '';
+BEGIN
+  -- Evolution no aceptó un envío: queda como evento crítico (sale en «ATLAS · control en tiempo real» durante 24 h) y NO se apunta como enviado
+  IF coalesce(p->>'op', '') = 'fallo' THEN
+    INSERT INTO eventos (agente, nivel, texto, ref) VALUES ('ATLAS', 'crit', 'El aviso de vehículos no llegó a un WhatsApp de Dirección'
+      || coalesce(' (' || nullif(left(trim(regexp_replace(coalesce(p->>'error', ''), '\s+', ' ', 'g')), 200), '') || ')', '')
+      || '. Si no llegó a ninguno, se vuelve a intentar mañana.', 'vehiculos');
+    RETURN jsonb_build_object('ok', true, 'apuntado', true);
+  END IF;
+  IF coalesce(p->>'op', '') = 'enviado' THEN
+    IF coalesce(p->>'huella', '') !~ '^[0-9a-f]{32}$' THEN RETURN jsonb_build_object('ok', false, 'error', 'huella no válida'); END IF;
+  ELSE
+    IF coalesce(cfg->>'vehiculos_aviso_wa', 'true') = 'false' THEN RETURN jsonb_build_object('ok', true, 'enviar', false, 'motivo', 'avisos de vehículos desactivados'); END IF;
+    IF coalesce(cfg->>'evolution_url', '') = '' OR coalesce(cfg->>'evolution_instancia', '') = '' OR coalesce(cfg->>'wa_destino_direccion', '') = '' THEN
+      RETURN jsonb_build_object('ok', true, 'enviar', false, 'motivo', 'WhatsApp de Dirección sin configurar');
+    END IF;
+  END IF;
+  FOR r IN SELECT v.matricula, coalesce(v.alias, concat_ws(' ', v.marca, v.modelo)) AS nom, x.*
+             FROM r4_vehiculos_avisos() x JOIN vehiculos v ON v.id = x.vehiculo_id
+            WHERE x.estado IN ('vencido', 'proximo')
+            ORDER BY v.id, (x.estado = 'vencido') DESC, x.faltan_dias NULLS LAST, x.faltan_km NULLS LAST LOOP
+    IF cab IS DISTINCT FROM r.matricula THEN
+      cab := r.matricula;
+      txt := txt || E'\n*' || r4_matricula_txt(r.matricula) || coalesce(' · ' || r4_wa_txt(r.nom), '') || '*';
+    END IF;
+    txt := txt || E'\n' || CASE WHEN r.estado = 'vencido' THEN '⛔ ' ELSE '⚠️ ' END || r4_vehiculo_aviso_txt(coalesce(r4_wa_txt(r.nombre), 'Aviso'), r.estado, r.faltan_km, r.faltan_dias, r.toca_fecha);
+    huella := huella || r.vehiculo_id || ':' || r.clase || ':' || r.ref || ':' || r.estado || ';';
+    IF r.estado = 'vencido' THEN n_v := n_v + 1; ELSE n_p := n_p + 1; END IF;
+  END LOOP;
+  IF n_v + n_p = 0 THEN
+    IF coalesce(p->>'op', '') = 'enviado' THEN RETURN jsonb_build_object('ok', true, 'apuntado', false, 'motivo', 'ya no hay avisos pendientes'); END IF;
+    DELETE FROM r4_config WHERE clave IN ('vehiculos_aviso_huella', 'vehiculos_aviso_fecha');   -- sin nada pendiente: lo próximo que salte será nuevo
+    RETURN jsonb_build_object('ok', true, 'enviar', false, 'motivo', 'sin avisos');
+  END IF;
+  huella := md5(huella);
+  IF coalesce(p->>'op', '') = 'enviado' THEN
+    -- solo se apunta lo que de verdad se envió: si los avisos han cambiado desde que se preparó el mensaje, mañana sale el estado nuevo
+    IF huella <> p->>'huella' THEN RETURN jsonb_build_object('ok', true, 'apuntado', false, 'motivo', 'los avisos han cambiado desde que se preparó el envío'); END IF;
+    IF coalesce(cfg->>'vehiculos_aviso_fecha', '') = to_char(hoy, 'YYYY-MM-DD') AND cfg->>'vehiculos_aviso_huella' = huella THEN
+      RETURN jsonb_build_object('ok', true, 'apuntado', false);   -- un mensaje por número de Dirección: se apunta una sola vez
+    END IF;
+    INSERT INTO r4_config (clave, valor, descripcion) VALUES ('vehiculos_aviso_huella', huella, 'Interno: último aviso de vehículos enviado'),
+                                                           ('vehiculos_aviso_fecha', to_char(hoy, 'YYYY-MM-DD'), 'Interno: día del último aviso de vehículos')
+    ON CONFLICT (clave) DO UPDATE SET valor = EXCLUDED.valor, updated_at = now();
+    INSERT INTO eventos (agente, texto) VALUES ('ATLAS', 'Aviso de vehículos enviado al WhatsApp de Dirección.');
+    RETURN jsonb_build_object('ok', true, 'apuntado', true);
+  END IF;
+  IF coalesce(cfg->>'vehiculos_aviso_fecha', '') = to_char(hoy, 'YYYY-MM-DD')
+     OR (coalesce(cfg->>'vehiculos_aviso_huella', '') = huella AND extract(isodow FROM hoy) <> 1) THEN
+    RETURN jsonb_build_object('ok', true, 'enviar', false, 'motivo', 'ya avisado: se repite el lunes o cuando cambie algo', 'vencidos', n_v, 'proximos', n_p);
+  END IF;
+  RETURN jsonb_build_object('ok', true, 'enviar', true, 'vencidos', n_v, 'proximos', n_p, 'huella', huella,
+    'wa', jsonb_build_object('url', rtrim(cfg->>'evolution_url', '/'), 'instancia', cfg->>'evolution_instancia', 'destino', cfg->>'wa_destino_direccion',
+      'text', '🚐 *R4 · Avisos de vehículos*' || E'\n_' || n_v || CASE WHEN n_v = 1 THEN ' vencido' ELSE ' vencidos' END || ' · ' || n_p || CASE WHEN n_p = 1 THEN ' próximo' ELSE ' próximos' END || '_'
+        || txt || CASE WHEN coalesce(cfg->>'plataforma_url', '') <> '' THEN E'\n\n' || rtrim(cfg->>'plataforma_url', '/') || '/#vehiculos' ELSE '' END));
+END
+$fn$;
+
 INSERT INTO eventos (agente, texto) VALUES ('SISTEMA', 'Esquema R4 v1 instalado o actualizado.');
 
 SELECT jsonb_build_object('ok', true, 'tablas', (SELECT count(*) FROM information_schema.tables
-        WHERE table_schema = 'public' AND table_name IN ('r4_config','clientes','organizaciones','inmuebles','oportunidades','mensajes','eventos','usuarios','operarios','obras','obra_presupuestos','partes','costes','articulos','movimientos','certificaciones','partidas','presupuestos','presupuesto_lineas','presupuesto_capitulos','agenda','obra_tareas'))) AS r;
+        WHERE table_schema = 'public' AND table_name IN ('r4_config','clientes','organizaciones','inmuebles','oportunidades','mensajes','eventos','usuarios','operarios','obras','obra_presupuestos','partes','costes','articulos','movimientos','certificaciones','partidas','presupuestos','presupuesto_lineas','presupuesto_capitulos','agenda','obra_tareas','vehiculos','vehiculo_planes','vehiculo_gastos'))) AS r;

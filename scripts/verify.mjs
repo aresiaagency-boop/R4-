@@ -291,6 +291,172 @@ await page.setViewportSize({ width: 1440, height: 900 });
   await page.setViewportSize({ width: 1440, height: 900 });
 }
 
+// v1.10 · demostración: «ATLAS · control en tiempo real», versiones a la vista y Vehículos
+{
+  const ir = async (h) => { await page.goto(`${URL0}/#${h}`, { waitUntil: 'networkidle' }); await page.waitForTimeout(350); };
+  const toast = async () => (await page.textContent('#toast')).trim();
+  const foto = async (n, full = true) => { await page.waitForTimeout(700); await page.screenshot({ path: `${OUT}/${n}.png`, fullPage: full }); };
+  const txt = async (sel) => (await page.textContent(sel)).replace(/\s+/g, ' ').trim();
+  const n = (sel) => page.locator(sel).count();
+  await page.evaluate(() => { try { localStorage.removeItem('r4:version'); } catch (e) { /* sin almacenamiento */ } });
+  await page.goto(`${URL0}/#mission-control`, { waitUntil: 'networkidle' }); await page.reload({ waitUntil: 'networkidle' });   // demostración limpia, rol Dirección
+  if (await page.isVisible('#portal')) await page.click('#portal-demo');
+  await ir('mission-control');
+
+  // --- versiones a la vista
+  const VER = await page.evaluate(() => window.R4_VERSIONES[0]);
+  check('v1.10 versiones: la barra lateral y el pie enseñan la versión de versiones.js', (await txt('#ver-num')) === 'v' + VER.v && new RegExp('Plataforma R4 v' + VER.v.replace('.', '\\.')).test(await txt('#foot')), `${await txt('#ver-num')} · ${(await txt('#foot')).slice(0, 60)}`);
+  check('v1.10 versiones: aviso de versión nueva al entrar por primera vez', await page.isVisible('#ver-nueva') && new RegExp(VER.titulo).test(await txt('#ver-nueva')) && await page.isVisible('#ver-punto'));
+  await page.click('#ver-btn'); await page.waitForSelector('#ver-dlg[open]');
+  check('v1.10 versiones: «Novedades» abre el historial (la actual marcada, las antiguas plegadas)', (await n('#ver-dlg .ver-tl > li')) === await page.evaluate(() => window.R4_VERSIONES.length) && /Versión actual/.test(await txt('#ver-dlg .ver-tl > li.actual')) && (await n('#ver-dlg details')) >= 5
+    && await page.evaluate(() => document.getElementById('ver-dlg').contains(document.activeElement)));
+  await foto('demo-v110-novedades', false);
+  await page.keyboard.press('Escape'); await page.waitForTimeout(250);
+  check('v1.10 versiones: Escape cierra; el aviso no vuelve a salir (ni tras recargar)', !(await page.isVisible('#ver-dlg')) && (await n('#ver-nueva')) === 0 && await page.isHidden('#ver-punto'));
+  await page.reload({ waitUntil: 'networkidle' }); if (await page.isVisible('#portal')) await page.click('#portal-demo'); await ir('mission-control');
+  check('v1.10 versiones: vista una vez, no molesta más', (await n('#ver-nueva')) === 0);
+
+  // --- Mission Control: el panel ATLAS sustituye al mapa de conexiones
+  const vista = await txt('#view');
+  check('v1.10 demo: «ATLAS · control en tiempo real» abre Mission Control; el mapa «Conexiones en tiempo real» ya no está', (await n('#atlas-ctl')) === 1 && !/Conexiones en tiempo real/i.test(vista) && (await n('.node-card')) === 0
+    && await page.evaluate(() => document.querySelector('#view > :not(.callout)') === document.getElementById('atlas-ctl')));
+  const nCrit = await n('.ac-col.crit .ac-lista > li'), nUrgVisto = await n('.ac-col.warn .ac-lista > li');
+  check('v1.10 demo: el número grande son los críticos de la lista (y cada uno lleva a resolverlo)', nCrit >= 3 && (await txt('.ac-num b')) === String(nCrit) && (await txt('.ac-col.crit .ac-n')) === String(nCrit)
+    && (await n('.ac-col.crit .ac-it[href], .ac-col.crit button.ac-it')) === nCrit && /no puede|no pueden/.test(await txt('.ac-frase')), `${nCrit} críticos · «${await txt('.ac-frase')}»`);
+  const nUrg = Number(await txt('.ac-col.warn .ac-n'));
+  if (await n('[data-ac-mas="urg"]')) await page.click('[data-ac-mas="urg"]');
+  check('v1.10 demo: «Urgente hoy» enseña 5 y despliega el resto', nUrgVisto === Math.min(5, nUrg) && (await n('.ac-col.warn .ac-lista > li')) === nUrg && nUrg >= 6, `${nUrgVisto} de ${nUrg}`);
+  check('v1.10 demo: mensajes en directo con su canal, hace cuánto y su marca', (await n('.ac-msgs .ac-lista > li')) >= 4 && (await n('.ac-msgs time')) >= 4 && /hace|ayer|ahora/.test(await txt('.ac-msgs .ac-lista > li')) && /Urgente|Aviso fallido|No es cliente/.test(await txt('.ac-msgs')));
+  check('v1.10 demo: gráfica de mensajes de 7 días con leyenda, cifra y tabla equivalente', (await n('.ac-chart .ac-bar')) === 7 && (await n('.ac-ley li')) === 2 && (await n('.ac-tabla tbody tr')) === 7 && (await n('.ac-chart .ac-bar.hoy')) === 1
+    && Number(await txt('.ac-chart .v')) === await page.evaluate(() => [...document.querySelectorAll('.ac-tabla tbody tr')].reduce((a, r) => a + Number(r.lastElementChild.textContent), 0)) && /datos de ejemplo/.test(await txt('.ac-chart .d')));
+  await page.hover('.ac-chart .ac-bar.hoy');
+  const tip1 = await txt('#ac-tip');
+  await page.focus('.ac-chart .ac-bar:first-child');
+  check('v1.10 demo: cada columna se lee con el ratón y con el teclado (Correo y WhatsApp por separado)', /mensaje/.test(tip1) && /Correo/.test(tip1) && /WhatsApp/.test(tip1) && await page.isVisible('#ac-tip') && (await txt('#ac-tip')) !== tip1, tip1);
+  const series = await page.evaluate(() => { const s = getComputedStyle(document.documentElement); return [s.getPropertyValue('--serie-1').trim(), s.getPropertyValue('--serie-2').trim()]; });
+  check('v1.10 demo: colores de la gráfica comprobados (no son los de estado)', series[0] === '#1fa3b8' && series[1] === '#b46ff2', series.join(' '));
+  check('v1.10 demo: métricas con medidores accesibles (presupuestos aceptados, obras en plazo, cartera, citas)', (await n('.ac-metricas .ac-tile')) === 5 && (await n('.ac-metricas [role="meter"]')) === 2 && /€/.test(await txt('.ac-metricas')) && /%/.test(await txt('.ac-metricas')));
+  const nFr = await n('.ac-frente');
+  check('v1.10 demo: todos los frentes a la vez, cada uno con su estado en icono y palabra y su agente', nFr === 12 && (await n('.ac-frente .ac-ic svg')) === nFr && (await n('.ac-frente .agent')) === nFr && (await n('.ac-arco')) === nFr
+    && await page.evaluate(() => [...document.querySelectorAll('.ac-frente .ac-f-e')].every((e) => /^(Crítico|Atención|En orden|Sin conectar)$/.test(e.textContent.trim()))) && /Vehículos/.test(await txt('.ac-grid')) && /HEFESTO/.test(await txt('.ac-grid')));
+  check('v1.10 demo: el pulso de las conexiones sigue a la vista (correo, WhatsApp, avisos, base de datos)', (await n('.mc-net li')) === 4 && /1 envío fallido/.test(await txt('.mc-net')) && /datos de ejemplo/.test(await txt('.mc-net')));
+  await foto('demo-v110-mission-control');
+  await page.click('.ac-msgs .ac-lista > li:first-child button'); await page.waitForTimeout(350);
+  check('v1.10 demo: tocar un mensaje lo abre en la Bandeja', /#bandeja$/.test(page.url()), page.url());
+  await ir('mission-control');
+  await page.click('.ac-col.crit .ac-it[data-veh]'); await page.waitForTimeout(450);
+  check('v1.10 demo: el aviso crítico de un vehículo lleva a su ficha de avisos', /#vehiculos$/.test(page.url()) && /7350 DEM/.test(await txt('.vh-hero')) && /Vencido/.test(await txt('.vh-planes .vh-plan.crit')), page.url());
+
+  // --- 09 · Vehículos
+  check('v1.10 Vehículos: sección 09 con el número de avisos en la barra lateral', (await txt('#nav [data-id="vehiculos"] .code')) === '09' && (await txt('#veh-badge')) === '1' && (await txt('#nav [data-id="equipo"] .code')) === '15');
+  check('v1.10 Vehículos: flota de ejemplo — 3 vehículos, 1 aviso vencido y 4 próximos', (await n('.vh-card')) === 3 && (await txt('.vh-kpis .kpi:nth-child(2) .v')) === '1' && (await txt('.vh-kpis .kpi:nth-child(3) .v')) === '4'
+    && (await n('.vh-avisos li')) === 5 && /Vencido/.test(await txt('.vh-avisos li:first-child')) && /pasado por 500 km/.test(await txt('.vh-avisos li:first-child')));
+  check('v1.10 Vehículos: ficha con matrícula, km, quién lo lleva, ITV y seguro (con lo que falta) y asistencia a un toque', /86\.400 km/.test(await txt('.vh-datos')) && /Miguel Ferrer/.test(await txt('.vh-datos')) && /en 7 meses/.test(await txt('.vh-datos'))
+    && /en 20 días/.test(await txt('.vh-dato.warn')) && (await page.getAttribute('.vh-quick a[href^="tel:"]', 'href')) === 'tel:900000000');
+  check('v1.10 Vehículos: fechas que avisan (ITV, seguro, impuesto) y mantenimientos con su medidor', (await n('.vh-planes .vh-plan')) >= 9 && /ITV/.test(await txt('.vh-det')) && /Seguro/.test(await txt('.vh-det')) && /Impuesto de circulación/.test(await txt('.vh-det'))
+    && (await n('.vh-planes [role="meter"]')) >= 6 && /Falta el dato/.test(await txt('.vh-det')) && /cada 15\.000 km o cada año/.test(await txt('.vh-det')));
+  await foto('demo-v110-vehiculos');
+  // teclado: el formulario en línea recibe el foco, Escape lo cierra y el foco vuelve al botón que lo abrió
+  await page.click('#vh-q-km');
+  const focoDentro = await page.evaluate(() => document.activeElement && document.activeElement.name === 'km');
+  await page.keyboard.press('Escape'); await page.waitForTimeout(200);
+  check('v1.10 Vehículos: «Apuntar km» lleva el foco al campo; Escape lo cierra y el foco vuelve al botón', focoDentro && (await n('#veh-km-form')) === 0 && await page.evaluate(() => document.activeElement && document.activeElement.id === 'vh-q-km'));
+  // km: no baja; al subir, los avisos se recalculan
+  await page.click('[data-veh-acc="km"]'); await page.fill('#veh-km-form [name=km]', '100'); await page.click('#veh-km-form button[type=submit]'); await page.waitForTimeout(300);
+  check('v1.10 Vehículos: el cuentakilómetros no baja', /no baja/.test(await toast()) && /86\.400 km/.test(await txt('.vh-datos')), await toast());
+  await page.fill('#veh-km-form [name=km]', '86.900'); await page.click('#veh-km-form button[type=submit]'); await page.waitForTimeout(300);
+  check('v1.10 Vehículos: km apuntados → el aviso vencido crece con ellos', /86\.900 km/.test(await txt('.vh-datos')) && /pasado por 1\.000 km/.test(await txt('.vh-planes .vh-plan.crit')), await toast());
+  check('v1.10 Vehículos: al guardar, el formulario se cierra y el foco no se pierde', (await n('#veh-km-form')) === 0 && await page.evaluate(() => document.activeElement && document.activeElement.id === 'vh-q-km'));
+  // «Hecho»: el aviso vuelve a contar
+  await page.click('.vh-plan.crit [data-plan-hecho]');
+  check('v1.10 Vehículos: «Hecho» pregunta los km y la fecha (propone los de ahora)', (await page.inputValue('#veh-hecho-form [name=km]')) === '86.900' && (await page.inputValue('#veh-hecho-form [name=fecha]')).length === 10);
+  await page.click('#veh-hecho-form button[type=submit]'); await page.waitForTimeout(300);
+  check('v1.10 Vehículos: hecho → sin vencidos; la barra lateral pasa a avisar de los próximos', (await n('.vh-planes .vh-plan.crit')) === 0 && (await txt('.vh-kpis .kpi:nth-child(2) .v')) === '0' && (await txt('#veh-badge')) === '4'
+    && /aviso/.test(await page.getAttribute('#veh-badge', 'class')), await toast());
+  // fecha de la ITV
+  await page.click('[data-veh-doc="itv"]'); const en5 = await page.evaluate(() => window.R4.G.addDias(window.R4.G.hoyISO(), 5));
+  await page.fill('#veh-doc-form [name=fecha]', en5); await page.click('#veh-doc-form button[type=submit]'); await page.waitForTimeout(300);
+  check('v1.10 Vehículos: cambiar la fecha de la ITV → «Próximo · en 5 días»', /Próximo/.test(await txt('.vh-planes .vh-plan.warn:has-text("ITV")')) && /en 5 días/.test(await txt('.vh-planes .vh-plan.warn:has-text("ITV")')));
+  // aviso propio por tiempo
+  await page.click('.vh-mas summary'); const hace400 = await page.evaluate(() => window.R4.G.addDias(window.R4.G.hoyISO(), -400));
+  await page.fill('.vh-mas [name=nombre]', 'Extintor'); await page.fill('.vh-mas [name=cada_meses]', '12'); await page.fill('.vh-mas [name=ultima_fecha]', hace400); await page.click('.vh-mas button[type=submit]'); await page.waitForTimeout(300);
+  check('v1.10 Vehículos: aviso propio (extintor cada año) → vencido si se pasó', /Vencido/.test(await txt('.vh-plan.crit:has-text("Extintor")')) && /venció hace 3[45] días/.test(await txt('.vh-plan.crit:has-text("Extintor")')), await txt('.vh-plan.crit:has-text("Extintor")'));
+  await page.click('.vh-plan:has-text("Extintor") [data-plan-edit]'); await page.click('.vh-plan:has-text("Extintor") [data-plan-del]');
+  check('v1.10 Vehículos: quitar un aviso pide confirmación', /Toca otra vez/.test(await txt('.vh-plan:has-text("Extintor") [data-plan-del]')));
+  await page.click('.vh-plan:has-text("Extintor") [data-plan-del]'); await page.waitForTimeout(300);
+  check('v1.10 Vehículos: aviso quitado', (await n('.vh-plan:has-text("Extintor")')) === 0);
+  // facturas del taller
+  await page.click('.vh-quick [data-veh-tab="gastos"]'); await page.waitForSelector('#veh-gasto-form');
+  const nG = await n('.vh-tabla tbody tr');
+  await page.setInputFiles('#veh-gasto-form [data-veh-ia]', { name: 'factura-taller.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4 demo') });
+  await page.waitForFunction(() => document.querySelector('#veh-gasto-form [name=proveedor]') && document.querySelector('#veh-gasto-form [name=proveedor]').value !== '', null, { timeout: 8000 });
+  check('v1.10 Vehículos: la factura (PDF o foto) se lee con IA y rellena el formulario para revisarlo', (await page.inputValue('#veh-gasto-form [name=proveedor]')) === 'Talleres Demo Llevant' && (await page.inputValue('#veh-gasto-form [name=base]')) === '312,4'
+    && /378,00/.test(await txt('#vg-total')) && /revisa los datos/.test(await txt('#veh-gasto-form .vh-ayuda')), await txt('#vg-total'));
+  await page.selectOption('#veh-gasto-form [name=tipo]', 'itv');
+  check('v1.10 Vehículos: una factura de ITV pide la nueva fecha y no pregunta por mantenimientos', await page.isVisible('#veh-gasto-form [name=vence]') && (await txt('[data-veh-vence]')) === 'ITV válida hasta' && await page.isHidden('#veh-gasto-form fieldset'));
+  await page.selectOption('#veh-gasto-form [name=tipo]', 'taller');
+  await page.fill('#veh-gasto-form [name=base]', '100'); await page.fill('#veh-gasto-form [name=km]', '87.000');
+  await page.check('#veh-gasto-form fieldset label:has-text("Filtro de aire") input');
+  check('v1.10 Vehículos: total con IVA al escribir', /121,00/.test(await txt('#vg-total')), await txt('#vg-total'));
+  await page.click('#veh-gasto-form button[type=submit]'); await page.waitForTimeout(350);
+  check('v1.10 Vehículos: factura apuntada con lo que se hizo; el vehículo sube de km', (await n('.vh-tabla tbody tr')) === nG + 1 && /Filtro de aire/.test(await txt('.vh-tabla tbody tr:first-child .vh-chips')) && /100,00/.test(await txt('.vh-tabla tbody tr:first-child'))
+    && /87\.000 km/.test(await txt('.vh-datos')), await toast());
+  await page.click('.vh-tabla tbody tr:first-child [data-gasto-del]');
+  check('v1.10 Vehículos: borrar una factura pide confirmación', /¿Borrar\?/.test(await txt('.vh-tabla tbody tr:first-child [data-gasto-del]')));
+  await page.click('[data-veh-tab="coste"]'); await page.waitForTimeout(250);
+  check('v1.10 Vehículos: coste por año del vehículo (taller en gráfica, todo en tabla)', (await n('.vh-det .vh-chart .ac-bar')) === 2 && (await n('.vh-det .vh-anual tbody tr')) === 2 && /Taller/.test(await txt('.vh-det .vh-anual thead')));
+  // coste anual de la flota
+  await page.click('[data-veh-vista="coste"]'); await page.waitForTimeout(300);
+  const anio = await page.evaluate(() => window.R4.G.hoyISO().slice(0, 4));
+  check('v1.10 Vehículos: coste del mecánico del año, comparado con el anterior, por vehículo y de toda la flota', new RegExp('mecánico en ' + anio, 'i').test(await txt('.vh-met')) && /2\.?184/.test(await txt('.vh-met .vh-hero-n')) && /que en/.test(await txt('.vh-met'))
+    && (await n('.vh-anual tbody tr')) === 4 && /Toda la flota/.test(await txt('.vh-anual tbody tr:last-child')) && (await n('.vh-chart .ac-bar')) === 2, await txt('.vh-met .vh-hero-n'));
+  await page.locator('.vh-chart .ac-bar').last().hover();
+  check('v1.10 Vehículos: la columna de cada año dice taller y total', /taller/.test(await txt('[data-vh-tipbox]')) && /todos los gastos/.test(await txt('[data-vh-tipbox]')), await txt('[data-vh-tipbox]'));
+  await foto('demo-v110-vehiculos-coste');
+  await page.click('.vh-anual tbody tr:first-child [data-veh]'); await page.waitForTimeout(300);
+  check('v1.10 Vehículos: tocar un vehículo en la tabla abre su coste por año', (await n('.vh-hero')) === 1 && (await page.getAttribute('[data-veh-tab="coste"]', 'aria-pressed')) === 'true');
+  // alta de un vehículo
+  await page.click('[data-veh-nuevo]'); await page.fill('#vf-mat', '4821 dem'); await page.click('#veh-form button[type=submit]'); await page.waitForTimeout(300);
+  check('v1.10 Vehículos: no admite dos vehículos con la misma matrícula', /ya hay un vehículo/.test(await toast()) && (await n('#veh-form')) === 1, await toast());
+  await page.fill('#vf-mat', '9001 dem'); await page.fill('#vf-alias', 'Furgoneta nueva'); await page.fill('#vf-km', '12.500'); await page.click('#veh-form button[type=submit]'); await page.waitForTimeout(350);
+  check('v1.10 Vehículos: alta con sus avisos de partida, a falta del último cambio', (await n('.vh-card')) === 4 && /9001 DEM/.test(await txt('.vh-hero')) && /12\.500 km/.test(await txt('.vh-datos')) && (await n('.vh-planes .vh-plan:has-text("Falta el dato")')) === 9, await toast());
+  await page.click('.vh-plan:has-text("Aceite") [data-plan-hecho]'); await page.fill('#veh-hecho-form [name=km]', '10.000'); await page.click('#veh-hecho-form button[type=submit]'); await page.waitForTimeout(300);
+  check('v1.10 Vehículos: «Apuntar el último» pone el aviso a contar (faltan 12.500 km)', /Al día/.test(await txt('.vh-plan:has-text("Aceite y filtro")')) && /faltan 12\.500 km/.test(await txt('.vh-plan:has-text("Aceite y filtro")')));
+  // ajustes de los avisos (Dirección)
+  await page.click('.vh-ajustes summary'); await page.fill('#veh-cfg-form [name=vehiculos_aviso_km]', '15.000'); await page.click('#veh-cfg-form button[type=submit]'); await page.waitForTimeout(350);
+  check('v1.10 Vehículos: Dirección cambia el margen de aviso y los avisos se recalculan', /Próximo/.test(await txt('.vh-plan:has-text("Aceite y filtro")')), await toast());
+  // Mission Control y Mi jornada recogen los avisos
+  await ir('mission-control');
+  check('v1.10 demo: Mission Control ya no cuenta el vehículo como crítico y sigue vigilando la flota', (await n('.ac-col.crit .ac-it[data-veh]')) === 0 && /4 vehículos/.test(await txt('.ac-frente:has-text("Vehículos")')) && /Atención/.test(await txt('.ac-frente:has-text("Vehículos")'))
+    && Number(await txt('.ac-num b')) === nCrit - 1, await txt('.ac-frente:has-text("Vehículos")'));
+  await ir('mi-jornada');
+  check('v1.10 demo: «Mi jornada» recuerda los avisos de los vehículos', /4821 DEM · ITV/.test(await txt('#view')));
+  await ir('hoja-de-ruta');
+  check('v1.10 Hoja de ruta: versiones publicadas y fases al día (presupuestos y planning ya en marcha)', (await n('.ver-tl > li')) >= 8 && /Adelantada · en marcha/.test(await txt('#view')) && /hecho en la v1\.4/.test(await txt('#view')) && !/la v1 usa contraseña/.test(await txt('#view')));
+  await ir('atlas');
+  check('v1.10 ATLAS: cada agente con lo que hace hoy y lo que llega en su fase', (await n('.agent-card')) === 7 && /Módulo en marcha · IA en su fase/.test(await txt('.agent-card:has-text("DÉDALO")')) && /vehículos/i.test(await txt('.agent-card:has-text("HEFESTO")'))
+    && /Diseñado/.test(await txt('.agent-card:has-text("PLUTO")')) && !/Fase siguiente/.test(await txt('.agents')));
+  // un alias de 80 letras seguidas (el servidor lo admite) no debe ensanchar la página en el móvil
+  await ir('vehiculos'); await page.click('.vh-card:has-text("9001 DEM")'); await page.click('.vh-det .seg [data-veh-tab="ficha"]'); await page.waitForSelector('#veh-form');
+  await page.fill('#vf-alias', 'Furgonetadelargonombresinespacios'.repeat(3).slice(0, 80)); await page.fill('#vf-cond', 'Conductordenombremuylargosinespaciosparaprobar'.repeat(2).slice(0, 80));
+  await page.fill('#vf-itv', await page.evaluate(() => window.R4.G.addDias(window.R4.G.hoyISO(), 3))); await page.click('#veh-form button[type=submit]'); await page.waitForTimeout(350);
+  check('v1.10 Vehículos: ficha editada (alias largo, ITV a 3 días → sale en los avisos de la flota)', /Furgonetadelargonombre/.test(await txt('.vh-avisos')), await toast());
+  // móvil
+  await page.setViewportSize({ width: 390, height: 844 });
+  for (const sec of ['mission-control', 'vehiculos', 'mi-jornada', 'hoja-de-ruta']) {
+    await ir(sec);
+    const sobra = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    check(`v1.10 demo móvil: ${sec} sin desplazamiento horizontal`, sobra <= 1, `${sobra}px`);
+    await foto(`demo-v110-movil-${sec}`, sec !== 'hoja-de-ruta');
+  }
+  await ir('vehiculos'); await page.click('.vh-seg-tabs [data-veh-tab="gastos"], .vh-det .seg [data-veh-tab="gastos"]'); await page.waitForTimeout(250);
+  check('v1.10 demo móvil: el formulario de facturas cabe en una columna', await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth) <= 1 && await page.evaluate(() => getComputedStyle(document.getElementById('veh-gasto-form')).gridTemplateColumns.split(' ').length) === 1);
+  await page.click('.ver-pie'); await page.waitForSelector('#ver-dlg[open]');
+  check('v1.10 demo móvil: las novedades también se abren desde el pie', await page.evaluate(() => { const r = document.getElementById('ver-dlg').getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth + 1; }));
+  await page.keyboard.press('Escape');
+  await page.setViewportSize({ width: 1440, height: 900 });
+}
+
 // 2) Modo en vivo · login con Google y control de Dirección
 if (MOCK_G && DIR) {
   const nuevo = `tecnico.${Date.now()}@gmail.example`;
@@ -530,6 +696,101 @@ if (MOCK_G && DIR) {
   }
 
 
+  // v1.10 en vivo · Dirección: panel ATLAS con datos reales y Vehículos de punta a punta (alta, km, hecho, factura → Costes, coste anual)
+  {
+    const txt = async (sel) => (await page.textContent(sel)).replace(/\s+/g, ' ').trim();
+    const toast = async () => (await page.textContent('#toast')).trim();
+    const n = (sel) => page.locator(sel).count();
+    const vivo = async (h) => { await page.goto(`${URL0}/#${h}`, { waitUntil: 'networkidle' }); await enVivo(page); await page.waitForTimeout(250); };
+    const foto = async (nombre, full = true) => { await page.waitForTimeout(700); await page.screenshot({ path: `${OUT}/${nombre}.png`, fullPage: full }); };
+    const hecho = async (re) => page.waitForFunction((s) => new RegExp(s).test(document.getElementById('toast').textContent), re, { timeout: 15000 }).catch(() => {});
+    await vivo('mission-control');
+    const nFr = await n('.ac-frente');
+    check('v1.10 en vivo: el panel ATLAS lee la base de datos (sin datos de ejemplo) y vigila cada frente', (await n('#atlas-ctl .src.live')) === 1 && nFr === 12 && (await n('.ac-chart .ac-bar')) === 7 && !/datos de ejemplo/.test(await txt('#atlas-ctl'))
+      && /respondió a las/.test(await txt('.mc-net')) && (await txt('.ac-num b')) === String(await n('.ac-col.crit .ac-lista > li')), `${nFr} frentes · ${await txt('.ac-frase')}`);
+    const resumen = await page.evaluate(() => fetch('/api/r4?op=summary').then((r) => r.json()).then((j) => j.data || j));
+    const tablaHoy = Number(await page.evaluate(() => document.querySelector('.ac-tabla tbody tr:last-child td:last-child').textContent));
+    const sHoy = resumen.serie_mensajes[13];
+    check('v1.10 en vivo: la gráfica sale de la serie de 14 días del servidor', resumen.serie_mensajes.length === 14 && tablaHoy === sHoy.gmail + sHoy.whatsapp && Number(await txt('.ac-chart .v')) === resumen.serie_mensajes.slice(7).reduce((a, d) => a + d.gmail + d.whatsapp, 0), `hoy ${tablaHoy}`);
+    await page.waitForTimeout(5200);
+    const antes = await txt('#ac-lat');
+    await page.click('[data-ac-ref]'); await page.waitForFunction(() => { const e = document.getElementById('ac-lat'); return e && /al día/.test(e.textContent); }, null, { timeout: 15000 }).catch(() => {});
+    check('v1.10 en vivo: «actualizado hace N s» corre y «Actualizar» vuelve a leer', /hace \d+ s/.test(antes) && /al día/.test(await txt('#ac-lat')), `${antes} → ${await txt('#ac-lat')}`);
+    await foto('live-v110-mission-control');
+
+    await vivo('vehiculos');
+    const flota = resumen.vehiculos || [];
+    const vencSrv = flota.reduce((a, v) => a + Number(v.vencidos), 0), proxSrv = flota.reduce((a, v) => a + Number(v.proximos), 0);
+    check('v1.10 Vehículos en vivo: los avisos los calcula Postgres y coinciden con la demostración (1 vencido · 4 próximos)', flota.length === 3 && vencSrv === 1 && proxSrv === 4 && (await txt('.vh-kpis .kpi:nth-child(2) .v')) === '1' && (await txt('.vh-kpis .kpi:nth-child(3) .v')) === '4'
+      && (await n('.vh-avisos li')) === 5 && flota.every((v) => Array.isArray(v.gastos)), `${vencSrv} / ${proxSrv}`);
+    const mat = '9' + String(Date.now()).slice(-3) + ' VER';
+    await page.click('[data-veh-nuevo]'); await page.fill('#vf-mat', mat); await page.fill('#vf-alias', 'Furgoneta de verificación'); await page.fill('#vf-km', '50.000'); await page.fill('#vf-cond', 'Encargado de verificación');
+    await page.fill('#vf-itv', await page.evaluate(() => window.R4.G.addDias(window.R4.G.hoyISO(), 10))); await page.fill('#veh-form [name=seguro_tel]', '900 111 222');
+    await page.click('#veh-form button[type=submit]'); await page.waitForSelector(`.vh-hero:has-text("${mat}")`, { timeout: 15000 });
+    check('v1.10 Vehículos en vivo: alta guardada con sus 7 avisos de partida y la ITV próxima', (await n('.vh-planes .vh-plan:has-text("Falta el dato")')) === 8 && /Próximo/.test(await txt('.vh-plan.warn:has-text("ITV")')) && /en 10 días/.test(await txt('.vh-plan.warn:has-text("ITV")')), await toast());
+    await page.click('.vh-plan:has-text("Aceite y filtro") [data-plan-hecho]'); await page.fill('#veh-hecho-form [name=km]', '40.000'); await page.click('#veh-hecho-form button[type=submit]'); await hecho('Hecho');
+    await page.waitForSelector('.vh-plan:has-text("Aceite y filtro") [role="meter"]', { timeout: 15000 });
+    check('v1.10 Vehículos en vivo: último cambio de aceite a los 40.000 km → faltan 5.000 km', /faltan 5\.000 km/.test(await txt('.vh-plan:has-text("Aceite y filtro")')), await txt('.vh-plan:has-text("Aceite y filtro")'));
+    await page.click('[data-veh-acc="km"]'); await page.fill('#veh-km-form [name=km]', '54.500'); await page.click('#veh-km-form button[type=submit]'); await hecho('Kilómetros');
+    await page.waitForSelector('.vh-plan.warn:has-text("Aceite y filtro")', { timeout: 15000 });
+    check('v1.10 Vehículos en vivo: al apuntar 54.500 km salta el aviso (faltan 500 km)', /faltan 500 km/.test(await txt('.vh-plan.warn:has-text("Aceite y filtro")')) && /54\.500 km/.test(await txt('.vh-datos')));
+    await page.click('.vh-quick [data-veh-tab="gastos"]'); await page.waitForSelector('#veh-gasto-form');
+    await page.fill('#veh-gasto-form [name=proveedor]', 'Taller de verificación'); await page.fill('#veh-gasto-form [name=factura]', 'TV-1'); await page.fill('#veh-gasto-form [name=concepto]', 'Cambio de aceite y filtro');
+    await page.fill('#veh-gasto-form [name=base]', '289,50'); await page.fill('#veh-gasto-form [name=km]', '54.600'); await page.check('#veh-gasto-form fieldset label:has-text("Aceite y filtro") input');
+    await page.click('#veh-gasto-form button[type=submit]'); await hecho('Factura apuntada');
+    await page.waitForSelector('.vh-tabla tbody tr:has-text("Cambio de aceite y filtro")', { timeout: 15000 });
+    check('v1.10 Vehículos en vivo: factura apuntada (289,50 € · 350,30 € con IVA), con lo que se hizo y en Costes', /289,50/.test(await txt('.vh-tabla tbody tr:first-child')) && /350,30/.test(await txt('.vh-tabla tbody tr:first-child')) && /Aceite y filtro de aceite/.test(await txt('.vh-tabla tbody tr:first-child .vh-chips'))
+      && /en Costes/.test(await txt('.vh-tabla tbody tr:first-child')) && /54\.600 km/.test(await txt('.vh-datos')), await txt('.vh-tabla tbody tr:first-child'));
+    await page.click('[data-veh-tab="avisos"]'); await page.waitForTimeout(250);
+    check('v1.10 Vehículos en vivo: el aceite queda al día tras la factura (faltan 15.000 km)', /Al día/.test(await txt('.vh-plan:has-text("Aceite y filtro")')) && /faltan 15\.000 km/.test(await txt('.vh-plan:has-text("Aceite y filtro")')));
+    const enCostes = await page.evaluate(() => fetch('/api/r4?op=summary').then((r) => r.json()).then((j) => (j.data || j).costes));
+    check('v1.10 Costes: la factura del taller suma en costes indirectos (categoría Vehículos, sin IVA)', enCostes.some((c) => c.concepto === 'Vehículo ' + mat + ' · Cambio de aceite y filtro' && c.tipo === 'indirecto' && c.categoria === 'vehiculo' && Number(c.importe) === 289.5 && c.documento === 'TV-1'),
+      JSON.stringify(enCostes.filter((c) => c.categoria === 'vehiculo')).slice(0, 200));
+    await vivo('vehiculos'); await page.click(`.vh-card:has-text("${mat}")`); await page.waitForSelector(`.vh-hero:has-text("${mat}")`);
+    check('v1.10 Vehículos en vivo: todo sigue tras recargar (está en la base de datos)', /54\.600 km/.test(await txt('.vh-datos')) && /Encargado de verificación/.test(await txt('.vh-datos')));
+    await page.click('[data-veh-vista="coste"]'); await page.waitForTimeout(300);
+    check('v1.10 Vehículos en vivo: el coste anual de la flota incluye la factura nueva', new RegExp(mat).test(await txt('.vh-anual')) && /Toda la flota/.test(await txt('.vh-anual')) && (await n('.vh-chart .ac-bar')) >= 2);
+    await foto('live-v110-vehiculos-coste');
+    await page.click('[data-veh-vista="flota"]'); await page.click(`.vh-card:has-text("${mat}")`); await page.waitForSelector(`.vh-hero:has-text("${mat}")`);
+    await foto('live-v110-vehiculos');
+    await page.click('[data-veh-tab="gastos"]'); await page.click('.vh-tabla tbody tr:first-child [data-gasto-del]'); await page.click('.vh-tabla tbody tr:first-child [data-gasto-del]'); await hecho('Factura borrada');
+    await page.waitForFunction(() => !document.querySelector('.vh-tabla tbody tr'), null, { timeout: 15000 }).catch(() => {});
+    const costes = await page.evaluate(() => fetch('/api/r4?op=summary').then((r) => r.json()).then((j) => (j.data || j).costes.map((c) => c.concepto)));
+    check('v1.10 Vehículos en vivo: al borrar la factura se va también su apunte en Costes', !costes.some((c) => c.includes(mat)), String(costes.filter((c) => c.includes('Vehículo'))));
+    // ajustes de los avisos: en vivo tienen que llegar a la base de datos (el Verifier vio que se perdían en la API)
+    await vivo('vehiculos'); await page.click('.vh-ajustes summary'); await page.fill('#veh-cfg-form [name=vehiculos_aviso_km]', '5.000'); await page.uncheck('#veh-cfg-form [name=vehiculos_aviso_wa]');
+    await page.click('#veh-cfg-form button[type=submit]'); await hecho('Ajustes guardados');
+    const leer = () => page.evaluate(() => fetch('/api/r4?op=summary').then((r) => r.json()).then((j) => { const d = j.data || j; const c = d.vehiculos.find((v) => v.matricula === '2196DEM'); return { km: d.config.vehiculos_aviso_km, wa: d.config.vehiculos_aviso_wa, neum: c.planes.find((p) => p.tipo === 'neumaticos').estado }; }));
+    const aj = await leer();
+    check('v1.10 Vehículos en vivo: «Ajustes de los avisos» se guarda en la base de datos y recalcula (margen 5.000 km · WhatsApp diario apagado)', aj.km === '5000' && aj.wa === 'false' && aj.neum === 'proximo', JSON.stringify(aj));
+    await page.reload({ waitUntil: 'networkidle' }); await enVivo(page); await page.click('.vh-ajustes summary');
+    check('v1.10 Vehículos en vivo: los ajustes siguen ahí tras recargar', (await page.inputValue('#veh-cfg-form [name=vehiculos_aviso_km]')) === '5.000' && !(await page.isChecked('#veh-cfg-form [name=vehiculos_aviso_wa]')));
+    await page.fill('#veh-cfg-form [name=vehiculos_aviso_km]', '1000'); await page.check('#veh-cfg-form [name=vehiculos_aviso_wa]'); await page.click('#veh-cfg-form button[type=submit]'); await hecho('Ajustes guardados');
+    const aj2 = await leer();
+    check('v1.10 Vehículos en vivo: margen de vuelta a 1.000 km', aj2.km === '1000' && aj2.wa === 'true' && aj2.neum === 'al_dia', JSON.stringify(aj2));
+    await vivo('mi-jornada'); if (await n('[data-j-tab="hoy"]')) { await page.click('[data-j-tab="hoy"]'); await page.waitForTimeout(250); }
+    check('v1.10 Mi jornada en vivo: los avisos de vehículos entran en las tareas de hoy', /7350 DEM · Aceite y filtro de aceite/.test(await txt('#view')));
+    // 2ª pasada del Verifier: textos libres de 80–290 letras seguidas (alias, proveedor, concepto) llegan a la actividad de Mission Control y a «Coste por año»
+    const api = (b) => page.evaluate((x) => fetch('/api/r4', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(x) }).then((r) => r.json()).then((j) => j.data || j), b);
+    const L = (k) => 'Largo'.repeat(60).slice(0, k);
+    const idL = Number((await api({ op: 'vehiculo_set', matricula: '9911 LRG', alias: L(80), conductor: L(80), km: 1000 })).id);
+    const fac = await api({ op: 'vehiculo_gasto_add', vehiculo_id: idL, tipo: 'taller', proveedor: L(120), factura: L(60), concepto: L(290), base: 100, km: 1000 });
+    await page.setViewportSize({ width: 390, height: 844 });
+    const sobraEn = async () => page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    await vivo('mission-control'); await page.reload({ waitUntil: 'networkidle' }); await enVivo(page); await page.waitForTimeout(300);   // el alta fue por la API: la página vuelve a leer
+    const sMC = await sobraEn(); const enFeed = /LargoLargo/.test(await txt('.feed')); await foto('live-v110-movil-actividad-larga');
+    await vivo('vehiculos'); await page.click('.vh-card:has-text("9911 LRG")'); await page.waitForSelector('.vh-hero:has-text("9911 LRG")');
+    await page.click('[data-veh-tab="coste"]'); await page.waitForTimeout(300); const sCoste = await sobraEn(); const anio = await txt('.vh-anual tbody tr td:first-child'); await foto('live-v110-movil-coste-largo');
+    await page.click('[data-veh-tab="gastos"]'); await page.waitForTimeout(300); const sGastos = await sobraEn();
+    check('v1.10 en vivo, móvil: actividad de Mission Control, «Coste por año» y facturas sin desplazamiento horizontal con textos de 80–290 letras seguidas', idL > 0 && fac.ok !== false && enFeed && sMC <= 1 && sCoste <= 1 && sGastos <= 1 && /^\d{4}$/.test(anio),
+      `alta ${idL} · en la actividad ${enFeed} · MC ${sMC}px · coste ${sCoste}px · facturas ${sGastos}px · año «${anio}»`);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const gL = await page.evaluate((id) => fetch('/api/r4?op=summary').then((r) => r.json()).then((j) => ((j.data || j).vehiculos.find((v) => Number(v.id) === id) || { gastos: [] }).gastos.map((g) => g.id)), idL);
+    for (const g of gL) await api({ op: 'vehiculo_gasto_del', id: g });
+    const borrado = await api({ op: 'vehiculo_del', id: idL });
+    check('v1.10 en vivo: el vehículo de la prueba de textos largos se borra y la flota queda como estaba', borrado.ok !== false && !(await page.evaluate((id) => fetch('/api/r4?op=summary').then((r) => r.json()).then((j) => (j.data || j).vehiculos.some((v) => Number(v.id) === id)), idL)), JSON.stringify(borrado));
+  }
+
   // c) el técnico entra en otro navegador: edita CRM, pero no ve Equipo ni toca ajustes
   const ctxT = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   const pt = await ctxT.newPage();
@@ -546,6 +807,19 @@ if (MOCK_G && DIR) {
   check('v1.9 Técnico: en la cita solo puede elegirse a sí mismo', (await pt.locator('#ag-form [name=usuario_email] option').count()) === 1 && await pt.isDisabled('#ag-form [name=usuario_email]'));
   await pt.click('[data-ag-cerrar]');
   check('v1.9 Técnico: ve la agenda de Dirección (la oficina sabe dónde está el jefe)', (await pt.locator('.ag-chip').count()) >= 3);
+  // v1.10 · el técnico ve los vehículos y apunta km, pero no lleva las facturas ni da altas
+  {
+    await pt.goto(`${URL0}/#vehiculos`, { waitUntil: 'networkidle' }); await enVivo(pt); await pt.waitForSelector('.vh-card', { timeout: 15000 });
+    const t = async (sel) => (await pt.textContent(sel)).replace(/\s+/g, ' ').trim();
+    const datos = await pt.evaluate(() => fetch('/api/r4?op=summary').then((r) => r.json()).then((j) => j.data || j));
+    check('v1.10 Técnico: ve los vehículos y sus avisos, sin facturas ni importes', (await pt.locator('.vh-card').count()) >= 3 && (await pt.locator('[data-veh-nuevo]').count()) === 0 && (await pt.locator('[data-veh-tab="gastos"]').count()) === 0
+      && (await pt.locator('[data-veh-vista]').count()) === 0 && !/€/.test(await t('.vh-kpis')) && datos.vehiculos.length >= 3 && datos.vehiculos.every((v) => !('gastos' in v)) && datos.permisos.ver_vehiculos === true && datos.permisos.vehiculos === false);
+    const vid = datos.vehiculos[0].id, km0 = datos.vehiculos[0].km;
+    const st = async (b) => pt.evaluate((x) => fetch('/api/r4', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(x) }).then((r) => r.status), b);
+    const [gasto, alta, km] = [await st({ op: 'vehiculo_gasto_add', vehiculo_id: vid, concepto: 'Colada', base: '1' }), await st({ op: 'vehiculo_set', matricula: '0000 TEC' }), await st({ op: 'vehiculo_km', id: vid, km: String(km0 + 10) })];
+    check('v1.10 Técnico: el servidor le deja apuntar km (200) y le niega facturas y altas (403)', gasto === 403 && alta === 403 && km === 200, `${gasto} / ${alta} / ${km}`);
+    check('v1.10 Técnico: no ve «Ajustes de los avisos» ni puede cambiar el margen', (await pt.locator('.vh-ajustes').count()) === 0 && (await st({ op: 'set_config', config: { vehiculos_aviso_km: '1' } })) === 403);
+  }
   await pt.goto(`${URL0}/#configuracion`, { waitUntil: 'networkidle' });
   await pt.waitForTimeout(650); await pt.screenshot({ path: `${OUT}/live-tecnico.png`, fullPage: true });
 

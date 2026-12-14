@@ -293,7 +293,7 @@ out('R4_documentos.json', {
   pinData: {}
 });
 
-// ---------------------------------------------------------------- 5) ATLAS equipo (WhatsApp del equipo → agenda y tareas)
+// ---------------------------------------------------------------- 5) ATLAS equipo (WhatsApp del equipo → agenda, tareas y vehículos)
 // Evolution llama a ESTE webhook. Si quien escribe es del equipo (su teléfono está en Equipo y accesos) se atiende aquí;
 // si no, el mensaje se reenvía tal cual al flujo original ATLASR4 (/webhook/atlasr4), que no se toca.
 // El webhook no lleva clave (Evolution Manager solo admite una URL): por eso, antes de actuar por alguien del equipo,
@@ -363,7 +363,7 @@ const reenviar = (name, pos, cuerpo, nota) => node(name, 'n8n-nodes-base.httpReq
   { method: 'POST', url: ATLAS_CLIENTES_URL, sendBody: true, specifyBody: 'json', jsonBody: cuerpo, options: { timeout: 15000 } }, { onError: 'continueRegularOutput', notes: nota });
 
 out('R4_ATLAS_equipo.json', {
-  name: 'R4 · ATLAS equipo (WhatsApp → agenda y tareas)',
+  name: 'R4 · ATLAS equipo (WhatsApp → agenda, tareas y vehículos)',
   nodes: [
     node('POST /webhook/atlas-equipo', 'n8n-nodes-base.webhook', 2, [0, 0], { httpMethod: 'POST', path: 'atlas-equipo', responseMode: 'onReceived', options: {} },
       { webhookId: uid('webhook:atlas-equipo'), notes: 'Poner ESTA URL como webhook de la instancia de Evolution (evento MESSAGES_UPSERT). Los mensajes de clientes se reenvían solos a ATLASR4.' }),
@@ -447,6 +447,42 @@ out('R4_ATLAS_equipo.json', {
     ['¿Mandar imagen?', 'Plataforma · dibujar agenda', 0],
     ['Plataforma · dibujar agenda', '¿Imagen lista?'],
     ['¿Imagen lista?', 'Evolution · enviar imagen', 0]
+  ]),
+  settings,
+  pinData: {}
+});
+
+// ---------------------------------------------------------------- 6) Avisos diarios (v1.10): vehículos → WhatsApp de Dirección
+// Cada mañana (lunes a sábado, 8:00 de Mallorca) pregunta a Postgres qué hay que avisar. La función r4_avisos_diarios decide:
+// solo contesta «enviar» cuando cambia lo que hay que avisar o, si sigue igual, los lunes. Así no repite lo mismo a diario.
+const AV_COMPONER = `// Un mensaje por cada número de Dirección (r4_config.wa_destino_direccion). Sin nada que avisar, el flujo acaba aquí.
+const r = $json.r || {};
+if (r.enviar !== true || !r.wa || !r.wa.text || !r.huella) return [];
+const destinos = String(r.wa.destino || '').split(',').map((s) => s.replace(/[^0-9]/g, '')).filter(Boolean);
+return destinos.map((number) => ({ json: { url: String(r.wa.url || '').replace(/\\/+$/, ''), instancia: r.wa.instancia, number, text: String(r.wa.text).slice(0, 3500), huella: r.huella } }));`;
+out('R4_avisos_diarios.json', {
+  name: 'R4 · Avisos diarios (vehículos → WhatsApp de Dirección)',
+  nodes: [
+    node('Cada mañana a las 8:00', 'n8n-nodes-base.scheduleTrigger', 1.2, [0, 0], { rule: { interval: [{ field: 'cronExpression', expression: '0 8 * * 1-6' }] } },
+      { notes: 'Lunes a sábado a las 8:00 (hora de Mallorca: la zona horaria va en los ajustes del flujo).' }),
+    node('¿Qué hay que avisar?', 'n8n-nodes-base.postgres', 2.5, [220, 0], { operation: 'executeQuery', query: 'SELECT r4_avisos_diarios() AS r', options: {} },
+      { credentials: CRED.postgres, notes: 'La función decide si toca enviar (cambios o lunes) y redacta el mensaje, pero NO lo da por enviado. Se apaga con vehiculos_aviso_wa = false.' }),
+    node('Componer avisos', 'n8n-nodes-base.code', 2, [440, 0], { jsCode: AV_COMPONER }),
+    evoNode('Evolution · avisar a Dirección', [660, 0], {
+      url: '={{ $json.url }}/message/sendText/{{ encodeURIComponent($json.instancia) }}', jsonBody: '={{ JSON.stringify({ number: $json.number, text: $json.text }) }}' },
+      { onError: 'continueErrorOutput', notes: 'Salida 1 = enviado · salida 2 = fallo (no se apunta como enviado; queda como evento crítico en Mission Control).' }),
+    pgFn('Apuntar el envío', [880, -60], 'r4_avisos_diarios', "{ op: 'enviado', huella: $('Componer avisos').first().json.huella }",
+      { notes: 'Solo si Evolution aceptó el mensaje. Con varios números de Dirección se apunta una sola vez, y solo si los avisos siguen siendo los que se enviaron.' }),
+    pgFn('Apuntar el fallo', [880, 80], 'r4_avisos_diarios',
+      "{ op: 'fallo', error: String(($json.error && ($json.error.message || $json.error.description)) || $json.error || $json.message || 'sin respuesta de Evolution').slice(0, 200) }",
+      { notes: 'Evolution no aceptó el mensaje (QR sin vincular, número mal escrito, servicio caído): evento crítico que Dirección ve en «ATLAS · control en tiempo real». Si no llegó a ningún número, mañana se reintenta.' })
+  ],
+  connections: link([
+    ['Cada mañana a las 8:00', '¿Qué hay que avisar?'],
+    ['¿Qué hay que avisar?', 'Componer avisos'],
+    ['Componer avisos', 'Evolution · avisar a Dirección'],
+    ['Evolution · avisar a Dirección', 'Apuntar el envío', 0],
+    ['Evolution · avisar a Dirección', 'Apuntar el fallo', 1]
   ]),
   settings,
   pinData: {}

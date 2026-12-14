@@ -14,7 +14,8 @@ const ETAPAS = new Set(['nuevo', 'contactado', 'visita', 'presupuesto', 'aceptad
 const CONFIG_KEYS = new Set(['evolution_url', 'evolution_instancia', 'wa_destino_direccion', 'wa_campos', 'eco_activo', 'gmail_cuenta', 'plataforma_url',
   'objetivo_beneficio', 'umbral_ci', 'coste_jornada_oficial', 'coste_jornada_peon', 'dias_nomina', 'correo_materiales', 'ventas_anuales_ref',
   'presupuesto_ultimo', 'presupuesto_iva', 'presupuesto_gg', 'presupuesto_bi', 'presupuesto_validez', 'presupuesto_condiciones',
-  'empresa_nombre', 'empresa_cif', 'empresa_direccion', 'empresa_telefonos', 'empresa_email', 'empresa_web', 'solicitud_rechazo_texto']);
+  'empresa_nombre', 'empresa_cif', 'empresa_direccion', 'empresa_telefonos', 'empresa_email', 'empresa_web', 'solicitud_rechazo_texto',
+  'vehiculos_aviso_km', 'vehiculos_aviso_dias', 'vehiculos_aviso_wa']);
 const CONFIG_NUM = new Set(['objetivo_beneficio', 'umbral_ci', 'coste_jornada_oficial', 'coste_jornada_peon', 'dias_nomina',
   'presupuesto_iva', 'presupuesto_gg', 'presupuesto_bi', 'presupuesto_validez']);
 const CONFIG_LARGA = new Set(['presupuesto_condiciones', 'solicitud_rechazo_texto']);
@@ -59,6 +60,10 @@ export function buildPayload(input) {
     if (p.config.evolution_url && !/^https?:\/\/\S+$/.test(p.config.evolution_url)) return { error: 'URL de Evolution no válida' };
     if (p.config.plataforma_url && !/^https:\/\/\S+$/.test(p.config.plataforma_url)) return { error: 'URL de la plataforma no válida' };
     for (const k of CONFIG_NUM) if (p.config[k] && !/^\d{1,6}([.,]\d{1,2})?$/.test(p.config[k])) return { error: k + ' debe ser un número' };
+    // avisos de vehículos: margen en km (0 a 100.000) y en días (0 a 365), enteros; el envío diario, sí o no
+    if ('vehiculos_aviso_km' in p.config && !(/^\d{1,6}$/.test(p.config.vehiculos_aviso_km) && Number(p.config.vehiculos_aviso_km) <= 100000)) return { error: 'el margen de aviso en km debe ser un número entre 0 y 100.000' };
+    if ('vehiculos_aviso_dias' in p.config && !(/^\d{1,3}$/.test(p.config.vehiculos_aviso_dias) && Number(p.config.vehiculos_aviso_dias) <= 365)) return { error: 'el margen de aviso en días debe ser un número entre 0 y 365' };
+    if ('vehiculos_aviso_wa' in p.config && !['true', 'false'].includes(p.config.vehiculos_aviso_wa)) return { error: 'vehiculos_aviso_wa debe ser true o false' };
     if (p.config.ventas_anuales_ref && !/^\d{1,3}(\.?\d{3}){0,3}([.,]\d{1,2})?$/.test(p.config.ventas_anuales_ref)) return { error: 'facturación de referencia no válida' };
     if (p.config.correo_materiales && !/^[^@\s]{1,64}@[^@\s]{1,190}$/.test(p.config.correo_materiales)) return { error: 'correo de materiales no válido' };
   }

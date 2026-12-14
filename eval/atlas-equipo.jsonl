@@ -25,3 +25,12 @@
 {"id": "sql-telefono-desconocido", "solo_sql": true, "telefono": "699999999", "espera": {"tipo": "agenda_consultar"}, "equipo": false}
 {"id": "sql-fecha-imposible", "solo_sql": true, "espera": {"tipo": "cita_crear", "titulo": "Visita", "fecha": "2026-02-31", "hora": "10:00"}, "sql": ["No he podido apuntarlo"]}
 {"id": "sql-obra-desconocida", "solo_sql": true, "espera": {"tipo": "tarea_crear", "obra": "999", "texto": "Apuntalar"}, "sql": ["No encuentro la obra «999»", "36 ·"]}
+{"id": "veh-consulta", "mensaje": "¿Cómo están los vehículos?", "espera": {"tipo": "vehiculos_consultar"}, "sql": ["Vehículos de R4 · avisos", "4821 DEM · Furgoneta grande", "ITV"]}
+{"id": "veh-mantenimiento", "mensaje": "¿Qué mantenimiento toca esta semana en las furgonetas?", "espera": {"tipo": "vehiculos_consultar"}, "sql": ["Aceite y filtro de aceite: faltan 550 km"]}
+{"id": "veh-consulta-uno", "mensaje": "¿Cuándo pasa la ITV la furgoneta grande?", "espera": {"tipo": "vehiculos_consultar", "vehiculo": "4821DEM"}, "sql": ["4821 DEM · Furgoneta grande", "ITV hasta el", "Asistencia: 900 000 000"]}
+{"id": "veh-km", "mensaje": "La 4821 tiene 149.300 km", "espera": {"tipo": "vehiculo_km", "vehiculo": "4821DEM", "km": 149300}, "sql": ["*4821 DEM* · 149.300 km apuntados", "Aceite y filtro de aceite: pasado por 100 km"]}
+{"id": "veh-km-palabras", "mensaje": "apunta que la furgoneta pequeña marca ochenta y siete mil doscientos kilómetros", "espera": {"tipo": "vehiculo_km", "vehiculo": "7350DEM", "km": 87200}, "sql": ["*7350 DEM* · 87.200 km apuntados", "Sin avisos de mantenimiento"]}
+{"id": "veh-km-baja", "mensaje": "la 7350 DEM tiene 50.000 km", "espera": {"tipo": "vehiculo_km", "vehiculo": "7350DEM", "km": 50000}, "sql": ["no baja"]}
+{"id": "veh-km-sin-vehiculo", "solo_sql": true, "espera": {"tipo": "vehiculo_km", "km": 90000}, "sql": ["¿De qué vehículo?", "4821 DEM", "7350 DEM"]}
+{"id": "veh-desconocido", "solo_sql": true, "espera": {"tipo": "vehiculos_consultar", "vehiculo": "el camión"}, "sql": ["No sé qué vehículo es «el camión»"]}
+{"id": "veh-pregunta-no-apunta", "mensaje": "¿Cuántos kilómetros tiene la furgoneta grande?", "espera": {"tipo": "vehiculos_consultar", "vehiculo": "4821DEM"}, "sql": ["148.650 km"]}

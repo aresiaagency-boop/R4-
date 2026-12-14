@@ -1,0 +1,203 @@
+{
+  "name": "R4 · Avisos diarios (vehículos → WhatsApp de Dirección)",
+  "nodes": [
+    {
+      "id": "08de94d0-f872-4ef7-af08-39642ce6c0f6",
+      "name": "Cada mañana a las 8:00",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 8 * * 1-6"
+            }
+          ]
+        }
+      },
+      "notes": "Lunes a sábado a las 8:00 (hora de Mallorca: la zona horaria va en los ajustes del flujo)."
+    },
+    {
+      "id": "181a3ffc-5420-4de1-a039-37732826b781",
+      "name": "¿Qué hay que avisar?",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT r4_avisos_diarios() AS r",
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "Zcr7iqVn6j1Z7UAb",
+          "name": "Postgres account"
+        }
+      },
+      "notes": "La función decide si toca enviar (cambios o lunes) y redacta el mensaje, pero NO lo da por enviado. Se apaga con vehiculos_aviso_wa = false."
+    },
+    {
+      "id": "78e353fc-2ec7-4a07-acc2-3c0c3815a7ce",
+      "name": "Componer avisos",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Un mensaje por cada número de Dirección (r4_config.wa_destino_direccion). Sin nada que avisar, el flujo acaba aquí.\nconst r = $json.r || {};\nif (r.enviar !== true || !r.wa || !r.wa.text || !r.huella) return [];\nconst destinos = String(r.wa.destino || '').split(',').map((s) => s.replace(/[^0-9]/g, '')).filter(Boolean);\nreturn destinos.map((number) => ({ json: { url: String(r.wa.url || '').replace(/\\/+$/, ''), instancia: r.wa.instancia, number, text: String(r.wa.text).slice(0, 3500), huella: r.huella } }));"
+      }
+    },
+    {
+      "id": "4ddadefd-ed0a-4d19-a2f3-b605739a623c",
+      "name": "Evolution · avisar a Dirección",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        660,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "options": {
+          "timeout": 30000
+        },
+        "url": "={{ $json.url }}/message/sendText/{{ encodeURIComponent($json.instancia) }}",
+        "jsonBody": "={{ JSON.stringify({ number: $json.number, text: $json.text }) }}"
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "gXGpzwwNm2w021Tn",
+          "name": "Evolution API R4"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000,
+      "onError": "continueErrorOutput",
+      "notes": "Salida 1 = enviado · salida 2 = fallo (no se apunta como enviado; queda como evento crítico en Mission Control)."
+    },
+    {
+      "id": "1f706423-4320-44d1-a87b-88eca6d42469",
+      "name": "Apuntar el envío",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        880,
+        -60
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT r4_avisos_diarios($1::jsonb) AS r",
+        "options": {
+          "queryReplacement": "={{ JSON.stringify({ op: 'enviado', huella: $('Componer avisos').first().json.huella }) }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "Zcr7iqVn6j1Z7UAb",
+          "name": "Postgres account"
+        }
+      },
+      "notes": "Solo si Evolution aceptó el mensaje. Con varios números de Dirección se apunta una sola vez, y solo si los avisos siguen siendo los que se enviaron."
+    },
+    {
+      "id": "2e3b44de-95cb-4778-a137-d95c8840c260",
+      "name": "Apuntar el fallo",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        880,
+        80
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT r4_avisos_diarios($1::jsonb) AS r",
+        "options": {
+          "queryReplacement": "={{ JSON.stringify({ op: 'fallo', error: String(($json.error && ($json.error.message || $json.error.description)) || $json.error || $json.message || 'sin respuesta de Evolution').slice(0, 200) }) }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "Zcr7iqVn6j1Z7UAb",
+          "name": "Postgres account"
+        }
+      },
+      "notes": "Evolution no aceptó el mensaje (QR sin vincular, número mal escrito, servicio caído): evento crítico que Dirección ve en «ATLAS · control en tiempo real». Si no llegó a ningún número, mañana se reintenta."
+    }
+  ],
+  "connections": {
+    "Cada mañana a las 8:00": {
+      "main": [
+        [
+          {
+            "node": "¿Qué hay que avisar?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "¿Qué hay que avisar?": {
+      "main": [
+        [
+          {
+            "node": "Componer avisos",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Componer avisos": {
+      "main": [
+        [
+          {
+            "node": "Evolution · avisar a Dirección",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Evolution · avisar a Dirección": {
+      "main": [
+        [
+          {
+            "node": "Apuntar el envío",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Apuntar el fallo",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all",
+    "saveManualExecutions": true,
+    "timezone": "Europe/Madrid"
+  },
+  "pinData": {}
+}

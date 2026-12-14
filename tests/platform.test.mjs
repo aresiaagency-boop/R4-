@@ -556,3 +556,141 @@ test('v1.9: ATLAS equipo — del WhatsApp de Evolution a la acción para r4_atla
   for (const n of wf.nodes.filter((x) => /Evolution/.test(x.name))) assert.equal(n.credentials.httpHeaderAuth.name, 'Evolution API R4', n.name);
   assert.equal(JSON.stringify(wf).includes('apikey":'), false, 'ninguna apikey escrita en el flujo');
 });
+
+// v1.10 · ATLAS control, versiones a la vista y Vehículos
+test('v1.10: la versión sale de una sola fuente (versiones.js = package.json = ?v= de index.html)', async () => {
+  await import('../public/versiones.js');
+  const V = globalThis.R4_VERSIONES, pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+  const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8'), app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  assert.ok(Array.isArray(V) && V.length >= 8); assert.equal(globalThis.R4_VERSION, V[0].v);
+  // la barra lateral no repite número: las secciones de app.js (00…15) y la guía de implantación que añade guia.js (16)
+  const codigos = [...app.matchAll(/\{\s*id:\s*'[a-z-]+',\s*code:\s*'(\d\d)'/g)].map((m) => m[1]);
+  const guiaN = (readFileSync(new URL('../public/guia.js', import.meta.url), 'utf8').match(/<span class="code">(\d\d)<\/span><span class="name">Implantación/) || [])[1];
+  assert.ok(codigos.length >= 16, 'secciones con número: ' + codigos.length); assert.equal(new Set(codigos).size, codigos.length, 'número de sección repetido');
+  assert.equal(Number(guiaN), Math.max(...codigos.map(Number)) + 1, 'Implantación va después de la última sección');
+  assert.ok(pkg.version.startsWith(V[0].v + '.'), `package.json ${pkg.version} ≠ versiones.js ${V[0].v}`);
+  const vs = [...html.matchAll(/\?v=([0-9.]+)/g)].map((m) => m[1]);
+  assert.ok(vs.length >= 12 && vs.every((x) => x === pkg.version), 'todos los ?v= de index.html = versión del paquete: ' + [...new Set(vs)]);
+  const num = (v) => v.split('.').map(Number).reduce((a, n) => a * 1000 + n, 0);
+  for (let i = 0; i < V.length; i++) {
+    const x = V[i]; assert.ok(/^\d+\.\d+$/.test(x.v) && /^\d{4}-\d{2}-\d{2}$/.test(x.fecha) && x.titulo && x.resumen && x.cambios.length, 'entrada completa: ' + x.v);
+    if (i) assert.ok(num(V[i - 1].v) > num(x.v) && V[i - 1].fecha >= x.fecha, 'de la más nueva a la más antigua: ' + x.v);
+  }
+  // la interfaz no lleva el número escrito a mano: lo pone app.js desde versiones.js
+  assert.ok(html.indexOf('versiones.js') < html.indexOf('app.js') && /id="ver-num"/.test(html) && !/>v1\.\d+ ·/.test(html), 'barra lateral sin versión fija');
+  assert.ok(!/Plataforma R4 v1\.\d/.test(app) && /R4_VERSIONES/.test(app) && !/redConexiones/.test(app), 'pie sin versión fija y sin el mapa antiguo');
+  const ids = [...app.matchAll(/\{id:'([a-z-]+)', code:'(\d\d)'/g)].map((m) => m[1] + ':' + m[2]);
+  assert.deepEqual(ids.slice(8, 11), ['almacen:08', 'vehiculos:09', 'facturacion:10']); assert.equal(ids.length, 16);
+  for (const x of V) for (const s of x.secciones) assert.ok(ids.some((i) => i.startsWith(s + ':')), `versiones.js cita una sección que no existe: ${s}`);
+  // orden de carga: los avisos de vehículos (vehiculos.js) antes que el panel que los usa (control.js)
+  const orden = ['versiones.js', 'app.js', 'gestion.js', 'agenda.js', 'vehiculos.js', 'control.js', 'guia.js'].map((f) => html.indexOf(f + '?v='));
+  assert.ok(orden.every((p, i) => p > 0 && (!i || p > orden[i - 1])), 'orden de los módulos');
+});
+
+test('v1.10: validación de las operaciones de vehículos', () => {
+  const ok = (b) => { const r = buildPayload(b); assert.equal(r.error, undefined, JSON.stringify(b) + ' → ' + r.error); return r.payload; };
+  const mal = (b, m) => assert.ok(buildPayload(b).error, m || JSON.stringify(b));
+  const v = ok({ op: 'vehiculo_set', matricula: '4821 dem', alias: ' Furgoneta grande ', km: '148.650 km', anio: '2019', itv_vence: '', seguro_tel: '900 100 200', tipo: 'furgoneta', rol: 'direccion', actor: { rol: 'direccion' } });
+  assert.deepEqual([v.matricula, v.alias, v.km, v.itv_vence, v.rol, v.actor], ['4821 dem', 'Furgoneta grande', '148650', '', undefined, undefined]);
+  mal({ op: 'vehiculo_set', alias: 'sin matrícula' }, 'alta sin matrícula'); mal({ op: 'vehiculo_set', matricula: "48';--" }, 'matrícula con símbolos');
+  mal({ op: 'vehiculo_set', matricula: '1234 ABC', tipo: 'avion' }); mal({ op: 'vehiculo_set', matricula: '1234 ABC', itv_vence: '31/12/2027' }); mal({ op: 'vehiculo_set', matricula: '1234 ABC', seguro_tel: 'llámame' });
+  ok({ op: 'vehiculo_set', id: 3, estado: 'baja', contrato_vence: '' });
+  assert.equal(ok({ op: 'vehiculo_km', id: 3, km: '85.300' }).km, '85300'); assert.equal(ok({ op: 'vehiculo_km', id: 3, km: 85300, corregir: true }).corregir, true);
+  // una lectura es un entero: 85300.5 no puede acabar siendo 853005, y nadie tiene 3 millones de km
+  mal({ op: 'vehiculo_km', id: 3, km: 85300.5 }, 'km con decimales (número)'); mal({ op: 'vehiculo_km', id: 3, km: '85300.5' }, 'km con decimales (texto)'); mal({ op: 'vehiculo_km', id: 3, km: '85.3' }, 'punto que no es de millar');
+  mal({ op: 'vehiculo_km', id: 3, km: '2000001' }, 'más de dos millones'); assert.equal(ok({ op: 'vehiculo_km', id: 3, km: '1.250.000 km' }).km, '1250000');
+  mal({ op: 'vehiculo_km', id: 3 }, 'sin km'); mal({ op: 'vehiculo_km', id: 3, km: '-5' }); mal({ op: 'vehiculo_km', id: 3, km: 'muchos' }); mal({ op: 'vehiculo_km', km: '100' }, 'sin vehículo'); mal({ op: 'vehiculo_km', id: 3, km: '99999999' }, 'ocho cifras');
+  assert.equal(ok({ op: 'vehiculo_plan_set', vehiculo_id: 1, nombre: 'Extintor', tipo: 'extintor', cada_meses: '12' }).cada_meses, '12');
+  mal({ op: 'vehiculo_plan_set', nombre: 'Sin vehículo', cada_meses: '12' }); mal({ op: 'vehiculo_plan_set', vehiculo_id: 1, nombre: 'x', cada_km: '0' }, 'intervalo 0'); mal({ op: 'vehiculo_plan_set', vehiculo_id: 1, nombre: 'x', tipo: 'magia' });
+  assert.deepEqual(ok({ op: 'vehiculo_plan_set', id: 4, cada_km: '', cada_meses: '24', activo: false }), { op: 'vehiculo_plan_set', id: '4', cada_km: '', cada_meses: '24', activo: false });
+  ok({ op: 'vehiculo_plan_hecho', id: 4, km: '149.350', fecha: '2026-12-14' }); mal({ op: 'vehiculo_plan_hecho', km: '1' }); ok({ op: 'vehiculo_plan_del', id: 4 });
+  const g = ok({ op: 'vehiculo_gasto_add', vehiculo_id: 1, tipo: 'taller', concepto: 'Cambio de aceite y filtros', base: '289,50', iva_pct: '21', km: '', planes: [11, '12'], a_costes: true, total: '1', coste_id: 9 });
+  assert.deepEqual([g.base, g.planes, g.a_costes, g.km, g.total, g.coste_id], ['289.5', ['11', '12'], true, '', undefined, undefined]);
+  mal({ op: 'vehiculo_gasto_add', vehiculo_id: 1, base: '10' }, 'sin concepto'); mal({ op: 'vehiculo_gasto_add', vehiculo_id: 1, concepto: 'x', base: '-1' }, 'importe negativo');
+  mal({ op: 'vehiculo_gasto_add', vehiculo_id: 1, concepto: 'x', base: '1', planes: ['1; DROP'] }); mal({ op: 'vehiculo_gasto_add', vehiculo_id: 1, concepto: 'x', base: '1', tipo: 'yate' }); mal({ op: 'vehiculo_gasto_add', vehiculo_id: 1, concepto: 'x', base: '1', iva_pct: '80' });
+  ok({ op: 'vehiculo_gasto_del', id: 7 }); ok({ op: 'vehiculo_del', id: 7 }); mal({ op: 'vehiculo_del' });
+  // «vence» solo acompaña a ITV, seguro o impuesto
+  assert.equal(ok({ op: 'vehiculo_gasto_add', vehiculo_id: 1, tipo: 'itv', concepto: 'ITV', base: '45,31', vence: '2027-12-01' }).vence, '2027-12-01');
+  mal({ op: 'vehiculo_gasto_add', vehiculo_id: 1, tipo: 'taller', concepto: 'x', base: '1', vence: '2027-12-01' }, 'vence en una factura de taller'); mal({ op: 'vehiculo_gasto_add', vehiculo_id: 1, concepto: 'x', base: '1', vence: '2027-12-01' }, 'vence sin tipo');
+  // ajustes de los avisos: llegan a la base de datos (antes se perdían por el camino) y solo con valores razonables
+  assert.deepEqual(ok({ op: 'set_config', config: { vehiculos_aviso_km: '5000', vehiculos_aviso_dias: '45', vehiculos_aviso_wa: 'false', otra_clave: 'x' } }).config, { vehiculos_aviso_km: '5000', vehiculos_aviso_dias: '45', vehiculos_aviso_wa: 'false' });
+  ok({ op: 'set_config', config: { vehiculos_aviso_km: '0', vehiculos_aviso_dias: '0' } });
+  mal({ op: 'set_config', config: { vehiculos_aviso_km: '5.000' } }); mal({ op: 'set_config', config: { vehiculos_aviso_km: '100001' } }); mal({ op: 'set_config', config: { vehiculos_aviso_dias: '366' } });
+  mal({ op: 'set_config', config: { vehiculos_aviso_dias: '-1' } }); mal({ op: 'set_config', config: { vehiculos_aviso_wa: 'quizá' } });
+});
+
+test('v1.10: ATLAS equipo entiende los vehículos y el flujo de avisos diarios solo escribe cuando toca', async () => {
+  const P = await import('../n8n/atlas-equipo-prompt.mjs');
+  assert.equal(P.ATLAS_VERSION, 'atlas-equipo-v1.1'); assert.ok(P.ACCIONES.includes('vehiculos_consultar') && P.ACCIONES.includes('vehiculo_km'));
+  assert.deepEqual(P.ATLAS_SCHEMA.required.slice().sort(), Object.keys(P.ATLAS_SCHEMA.properties).sort(), 'salida estricta: todos los campos obligatorios');
+  assert.deepEqual(P.atlasAccion({ tipo: 'vehiculo_km', vehiculo: ' 4821 dem ', km: 149300, titulo: '' }), { tipo: 'vehiculo_km', vehiculo: '4821DEM', km: 149300 });
+  assert.deepEqual(P.atlasAccion({ tipo: 'vehiculos_consultar', vehiculo: 'la furgoneta grande', km: 0 }), { tipo: 'vehiculos_consultar', vehiculo: 'la furgoneta grande' });
+  assert.equal(P.atlasAccion({ tipo: 'vehiculo_km', vehiculo: '4821DEM', km: 99999999 }).km, undefined, 'km imposibles no pasan'); assert.equal(P.atlasAccion({ tipo: 'vehiculo_km', km: '85300' }).km, undefined, 'km como texto no pasa');
+  assert.match(P.atlasContexto({ dia_semana: 'lunes', hoy: '2026-12-14', hora: '08:00', vehiculos: [{ matricula: '4821DEM', nombre: 'Furgoneta grande' }] }), /Vehículos: 4821DEM = Furgoneta grande\./);
+  assert.match(P.atlasContexto({}), /Vehículos: ninguno\./);
+  const wf = JSON.parse(readFileSync(new URL('../n8n/R4_ATLAS_equipo.json', import.meta.url), 'utf8'));
+  assert.ok(wf.nodes.find((n) => n.name === 'Preparar petición IA').parameters.jsCode.includes('vehiculos_consultar') && wf.nodes.find((n) => n.name === 'Leer acción').parameters.jsCode.includes('atlas-equipo-v1.1'));
+  // avisos diarios: disparador por horario, Postgres decide, un mensaje por número de Dirección; nada que avisar = ningún envío
+  const av = JSON.parse(readFileSync(new URL('../n8n/R4_avisos_diarios.json', import.meta.url), 'utf8'));
+  assert.deepEqual(av.nodes.map((n) => n.type.split('.').pop()), ['scheduleTrigger', 'postgres', 'code', 'httpRequest', 'postgres', 'postgres']);
+  // en dos tiempos: solo la salida «enviado» de Evolution apunta el envío; si falla, no se apunta y mañana se reintenta
+  assert.equal(av.nodes[3].onError, 'continueErrorOutput'); assert.deepEqual(av.connections['Evolution · avisar a Dirección'].main.map((o) => o.map((c) => c.node)), [['Apuntar el envío'], ['Apuntar el fallo']]);
+  // el fallo deja constancia (evento crítico) sin depender de qué número era: nada de datos del destinatario en la consulta
+  assert.match(av.nodes[5].parameters.options.queryReplacement, /op: 'fallo', error: String\(/); assert.ok(!/number|text/.test(av.nodes[5].parameters.options.queryReplacement));
+  assert.ok(readFileSync(new URL('../db/schema.sql', import.meta.url), 'utf8').includes("IF huella <> p->>'huella' THEN"), 'solo se apunta la huella vigente');
+  assert.equal(av.nodes[4].parameters.query, 'SELECT r4_avisos_diarios($1::jsonb) AS r'); assert.match(av.nodes[4].parameters.options.queryReplacement, /op: 'enviado', huella: \$\('Componer avisos'\)/);
+  assert.equal(av.settings.timezone, 'Europe/Madrid'); assert.equal(av.nodes[0].parameters.rule.interval[0].expression, '0 8 * * 1-6'); assert.equal(av.active, undefined, 'se importa sin publicar');
+  assert.equal(av.nodes[1].parameters.query, 'SELECT r4_avisos_diarios() AS r'); assert.equal(av.nodes[1].credentials.postgres.name, 'Postgres account'); assert.equal(av.nodes[3].credentials.httpHeaderAuth.name, 'Evolution API R4');
+  assert.ok(!JSON.stringify(av).match(/apikey"\s*:\s*"[^"]/i), 'sin claves en el flujo');
+  const componer = (j) => new Function('$json', av.nodes[2].parameters.jsCode)(j);
+  const H = 'a'.repeat(32);
+  assert.deepEqual(componer({ r: { enviar: true, huella: H, wa: { url: 'https://evo.test//', instancia: 'r4', destino: '34 600 000 001, +34600000002', text: 'hola' } } }).map((x) => [x.json.url, x.json.number, x.json.text, x.json.huella]),
+    [['https://evo.test', '34600000001', 'hola', H], ['https://evo.test', '34600000002', 'hola', H]]);
+  for (const j of [{}, { r: { enviar: false, motivo: 'sin avisos' } }, { r: { enviar: true, huella: H } }, { r: { enviar: true, huella: H, wa: { text: 'x', destino: '' } } }, { r: { enviar: true, wa: { text: 'x', destino: '34600000001' } } }]) assert.deepEqual(componer(j), [], JSON.stringify(j));
+  // el esquema instala lo que usan los flujos y sigue sin parámetros posicionales
+  const sql = readFileSync(new URL('../db/schema.sql', import.meta.url), 'utf8');
+  for (const f of ['r4_vehiculos_avisos', 'r4_vehiculos_json', 'r4_avisos_diarios', 'r4_vehiculo_aviso_txt', 'r4_km_guarda', 'r4_wa_txt']) assert.ok(sql.includes('FUNCTION ' + f + '('), f);
+  assert.ok(!/\$\d/.test(sql)); assert.ok(sql.includes("'vehiculos','vehiculo_planes','vehiculo_gastos'"));
+});
+
+test('v1.10: los avisos de vehículos del navegador (demostración) calculan igual que Postgres', async () => {
+  // gemelo en JS de r4_vehiculos_avisos: se carga vehiculos.js con un window.R4 mínimo y se comparan casos límite
+  const hoy = new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Madrid' });
+  const iso = (d) => new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+  const addDias = (s, n) => { const d = new Date(s + 'T12:00:00'); d.setDate(d.getDate() + n); return iso(d); };
+  const difDias = (a, b) => Math.round((new Date(String(b).slice(0, 10) + 'T12:00:00') - new Date(String(a).slice(0, 10) + 'T12:00:00')) / 864e5);
+  const DEMO = {}, cfg = {};
+  globalThis.window = { R4: { live: {}, DEMO, views: {}, INFO: {}, demoHooks: [], ICO: {}, cfg: () => cfg, D: () => DEMO, isLive: () => false, esDireccion: () => true,
+    G: { perm: () => true, num: (x) => Number(x) || 0, hoyISO: () => hoy, addDias, difDias, iso, opts: () => '', segs: () => '', vacio: (t) => t, ui: {}, nid: () => 999 } } };
+  globalThis.document = { getElementById: () => ({ addEventListener() {} }) }; globalThis.MutationObserver = class { observe() {} };
+  await import('../public/vehiculos.js');
+  const V = globalThis.window.R4.V; assert.ok(V && DEMO.vehiculos.length === 3);
+  const veh = (km, plan, extra = {}) => V.calcular(Object.assign({ km, estado: 'activo', tipo: 'furgoneta', tenencia: 'propio', planes: [Object.assign({ id: 1, nombre: 'Aceite', activo: true }, plan)] }, extra));
+  const p = (v) => v.planes[0];
+  assert.equal(p(veh(149200, { cada_km: 15000, ultimo_km: 134200 })).estado, 'vencido', 'al llegar a los km, vencido');
+  assert.deepEqual([p(veh(148650, { cada_km: 15000, ultimo_km: 134200 })).estado, p(veh(148650, { cada_km: 15000, ultimo_km: 134200 })).faltan_km], ['proximo', 550]);
+  assert.equal(p(veh(148199, { cada_km: 15000, ultimo_km: 134200 })).estado, 'al_dia', 'a 1.001 km aún no avisa');
+  assert.equal(p(veh(100, { cada_km: 15000, cada_meses: 12 })).estado, 'sin_dato'); assert.equal(p(veh(100, { cada_km: 15000, activo: false })).estado, 'inactivo');
+  assert.equal(p(veh(0, { cada_meses: 12, ultima_fecha: addDias(hoy, -400) })).estado, 'vencido'); assert.equal(p(veh(0, { cada_meses: 1, ultima_fecha: '2026-01-31' })).toca_fecha, '2026-02-28', 'fin de mes como Postgres');
+  const docs = veh(0, { cada_km: 1 }, { itv_vence: hoy, seguro_vence: addDias(hoy, -1), impuesto_vence: addDias(hoy, 31) }).docs;
+  assert.deepEqual(docs.map((d) => d.ref + ':' + d.estado), ['itv:proximo', 'seguro:vencido', 'impuesto:al_dia'], 'la ITV que vence hoy aún no está vencida');
+  assert.deepEqual(veh(0, { cada_km: 1 }, { tipo: 'maquinaria' }).docs, [], 'una máquina no pide ITV ni seguro'); assert.equal(veh(0, { cada_km: 1 }).docs.filter((d) => d.estado === 'sin_dato').length, 2);
+  assert.deepEqual(veh(999999, { cada_km: 1, ultimo_km: 0 }, { estado: 'baja', itv_vence: '2020-01-01' }).vencidos, 0, 'de baja no avisa');
+  cfg.vehiculos_aviso_km = '5000'; assert.equal(p(veh(145000, { cada_km: 15000, ultimo_km: 134200 })).estado, 'proximo', 'el margen se puede cambiar');
+  cfg.vehiculos_aviso_km = '0'; cfg.vehiculos_aviso_dias = '0';   // margen 0 = avisar solo al llegar (igual que en Postgres)
+  assert.equal(p(veh(149199, { cada_km: 15000, ultimo_km: 134200 })).estado, 'al_dia'); assert.equal(veh(0, { cada_km: 1 }, { itv_vence: addDias(hoy, 1), seguro_vence: hoy }).docs.map((d) => d.estado).join(), 'al_dia,proximo');
+  delete cfg.vehiculos_aviso_km; delete cfg.vehiculos_aviso_dias;
+  // la flota de ejemplo: 1 vencido y 4 próximos, y las frases que se leen
+  const av = V.avisos(); assert.deepEqual([av.filter((a) => a.estado === 'vencido').length, av.filter((a) => a.estado === 'proximo').length], [1, 4]);
+  assert.equal(V.frase({ estado: 'vencido', faltan_km: -500, faltan_dias: -15 }), 'pasado por 500 km · venció hace 15 días'); assert.equal(V.frase({ estado: 'proximo', faltan_km: 550, faltan_dias: 35 }), 'faltan 550 km · en 35 días');
+  assert.equal(V.frase({ estado: 'proximo', faltan_km: null, faltan_dias: 0 }), 'vence hoy'); assert.equal(V.frase({ estado: 'al_dia', faltan_km: 14500, faltan_dias: 350 }), 'faltan 14.500 km · en 11 meses');
+  assert.equal(V.mat('4821dem'), '4821 DEM'); assert.equal(V.miles(148650), '148.650');
+  // las operaciones de demostración hacen lo mismo que el servidor: la factura pone al día lo marcado
+  const hook = globalThis.window.R4.demoHooks[0], v2 = DEMO.vehiculos[1], aceite = v2.planes.find((x) => x.tipo === 'aceite');
+  assert.equal(aceite.estado, 'vencido');
+  assert.equal(hook({ op: 'vehiculo_km', id: v2.id, km: '100' }, DEMO).ok, false, 'el cuentakilómetros no baja');
+  hook({ op: 'vehiculo_gasto_add', vehiculo_id: v2.id, concepto: 'Aceite', base: '289,50', km: '86.450', planes: [aceite.id], a_costes: true }, DEMO);
+  assert.deepEqual([aceite.estado, aceite.ultimo_km, v2.km, v2.gastos[0].total, v2.gastos[0].trabajos], ['al_dia', 86450, 86450, 350.3, ['Aceite y filtro de aceite']]);
+  assert.equal(hook({ op: 'set_config' }, DEMO), undefined, 'lo que no es de vehículos lo atiende otro');
+  delete globalThis.window; delete globalThis.document; delete globalThis.MutationObserver;
+});

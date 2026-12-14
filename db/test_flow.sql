@@ -556,6 +556,201 @@ BEGIN
   ASSERT o->>'titulo' = 'Médico (traumatólogo)' AND o->>'notas' = 'privado', 'su dueña lo ve entero';
   r := r4_atlas('{"telefono":"600112233","accion":{"tipo":"agenda_consultar","fecha":"2026-12-28","de":"todos"}}'::jsonb);
   ASSERT r->>'respuesta' LIKE '%12:00 · Ocupado (personal)%' AND r->>'respuesta' NOT LIKE '%traumat%' AND r->>'respuesta' NOT LIKE '%Clínica%' AND r->'imagen'->'filas'->0->>'texto' = 'Ocupado (personal)', 'por WhatsApp tampoco: ' || r::text;
+  -- ===== v1.10 · ATLAS control: serie de mensajes de 14 días (sin huecos) y validez del presupuesto en el resumen =====
+  INSERT INTO mensajes (canal, external_id, remitente_nombre, asunto, cuerpo, recibido_at) VALUES
+    ('gmail', 'ctl-1', 'Serie', 'hoy', 'x', now()), ('whatsapp', 'ctl-2', 'Serie', 'hoy', 'x', now()), ('whatsapp', 'ctl-3', 'Serie', 'hace 3 días', 'x', now() - interval '3 days'),
+    ('gmail', 'ctl-4', 'Serie', 'hace 20 días (fuera)', 'x', now() - interval '20 days');
+  o := r4_api(jsonb_build_object('op', 'summary', 'actor', dir))->'data';
+  ASSERT jsonb_array_length(o->'serie_mensajes') = 14 AND o->'serie_mensajes'->13->>'dia' = to_char((now() AT TIME ZONE 'Europe/Madrid')::date, 'YYYY-MM-DD')
+     AND (o->'serie_mensajes'->13->>'gmail')::int >= 1 AND (o->'serie_mensajes'->13->>'whatsapp')::int >= 1 AND (o->'serie_mensajes'->10->>'whatsapp')::int >= 1, 'serie de 14 días: ' || (o->'serie_mensajes')::text;
+  ASSERT (SELECT sum((e->>'gmail')::int + (e->>'whatsapp')::int) FROM jsonb_array_elements(o->'serie_mensajes') e) = (SELECT count(*) FROM mensajes WHERE canal IN ('gmail', 'whatsapp') AND (recibido_at AT TIME ZONE 'Europe/Madrid')::date >= (now() AT TIME ZONE 'Europe/Madrid')::date - 13), 'la serie cuadra con la tabla';
+  ASSERT (SELECT bool_and(e ? 'validez_dias') FROM jsonb_array_elements(o->'presupuestos') e), 'el resumen trae la validez de cada presupuesto';
+  ASSERT NOT (r4_api(jsonb_build_object('op', 'summary', 'actor', enc))->'data') ? 'serie_mensajes', 'quien no ve la Bandeja no recibe la serie de mensajes';
   RAISE NOTICE 'Puesta en marcha v1.9: OK';
+  RAISE NOTICE 'ATLAS control v1.10: OK';
+END $t$;
+
+-- ===== v1.10 · Vehículos: ficha, avisos (km y fechas), lectura de km, facturas de taller, ATLAS y aviso diario =====
+DO $t$
+DECLARE
+  dir  jsonb := jsonb_build_object('via', 'password');
+  sec  jsonb := jsonb_build_object('email', 'sonia@r4.test', 'via', 'google');
+  enc  jsonb := jsonb_build_object('email', 'encargado@r4.test', 'via', 'google');
+  com  jsonb := jsonb_build_object('email', 'comercial@r4.test', 'via', 'google');
+  hoy  date := (now() AT TIME ZONE 'Europe/Madrid')::date;
+  r jsonb; o jsonb; v jsonb; vid bigint; vid2 bigint; pid bigint; gid bigint; cid bigint; n int;
+BEGIN
+  DELETE FROM vehiculos;   -- la prueba no depende de los vehículos de ejemplo (todo esto se deshace al final)
+  ASSERT r4_matricula(' 4821-dem ') = '4821DEM' AND r4_matricula_txt('4821DEM') = '4821 DEM' AND r4_miles(148650) = '148.650', 'matrícula y miles';
+  ASSERT r4_km_guarda(100, 99) LIKE '%no baja%' AND r4_km_guarda(100, 150101) LIKE '%revisa la cifra%' AND r4_km_guarda(100, 150100) IS NULL AND r4_km_guarda(0, 1500001) IS NOT NULL AND r4_km_guarda(0, 400000) IS NULL, 'guarda de km';
+  ASSERT r4_wa_txt(' *Furgo_ ~grande~ ` ') = 'Furgo grande' AND r4_wa_txt('**') IS NULL, 'texto sin formato de WhatsApp';
+  r := r4_api(jsonb_build_object('op', 'vehiculo_set', 'matricula', repeat('A', 40), 'actor', dir));
+  ASSERT r->>'ok' = 'false' AND r->>'error' LIKE '%matrícula%', 'matrícula interminable: ' || r::text;
+  -- alta: solo Dirección y secretaría; matrícula única; avisos de partida
+  r := r4_api(jsonb_build_object('op', 'vehiculo_set', 'matricula', '4821 dem', 'alias', 'Furgoneta grande', 'marca', 'Renault', 'modelo', 'Master', 'km', '148650',
+        'itv_vence', to_char(hoy + 12, 'YYYY-MM-DD'), 'seguro_vence', to_char(hoy + 150, 'YYYY-MM-DD'), 'seguro_tel', '900 100 200', 'actor', enc));
+  ASSERT (r->>'forbidden')::boolean, 'el encargado no da de alta vehículos: ' || r::text;
+  r := r4_api(jsonb_build_object('op', 'vehiculo_set', 'matricula', '4821 dem', 'alias', 'Furgoneta grande', 'marca', 'Renault', 'modelo', 'Master', 'km', '148650',
+        'itv_vence', to_char(hoy + 12, 'YYYY-MM-DD'), 'seguro_vence', to_char(hoy + 150, 'YYYY-MM-DD'), 'seguro_tel', '900 100 200', 'actor', sec));
+  ASSERT r->>'ok' = 'true' AND r->>'matricula' = '4821DEM', 'alta de vehículo: ' || r::text; vid := (r->>'id')::bigint;
+  ASSERT (SELECT count(*) FROM vehiculo_planes WHERE vehiculo_id = vid) = 7, 'avisos de partida de un vehículo de motor';
+  r := r4_api(jsonb_build_object('op', 'vehiculo_set', 'matricula', '4821-DEM', 'actor', dir));
+  ASSERT r->>'ok' = 'false' AND r->>'error' LIKE '%ya hay un vehículo%', 'matrícula repetida: ' || r::text;
+  r := r4_api(jsonb_build_object('op', 'vehiculo_set', 'matricula', '9001 DEM', 'tipo', 'turismo', 'combustible', 'electrico', 'actor', dir)); vid2 := (r->>'id')::bigint;
+  ASSERT (SELECT count(*) FROM vehiculo_planes WHERE vehiculo_id = vid2) = 3 AND NOT EXISTS (SELECT 1 FROM vehiculo_planes WHERE vehiculo_id = vid2 AND tipo = 'aceite'), 'un eléctrico no lleva aceite ni filtros de motor';
+  -- resumen por rol
+  o := r4_api(jsonb_build_object('op', 'summary', 'actor', dir))->'data';
+  SELECT e INTO v FROM jsonb_array_elements(o->'vehiculos') e WHERE e->>'id' = vid::text;
+  ASSERT (o->'permisos'->>'vehiculos')::boolean AND v ? 'gastos' AND (v->>'proximos')::int = 1 AND (v->>'vencidos')::int = 0 AND (v->>'sin_dato')::int = 7
+     AND (SELECT e->>'estado' FROM jsonb_array_elements(v->'docs') e WHERE e->>'ref' = 'itv') = 'proximo'
+     AND (SELECT e->>'estado' FROM jsonb_array_elements(v->'docs') e WHERE e->>'ref' = 'seguro') = 'al_dia', 'resumen de Dirección: ' || v::text;
+  o := r4_api(jsonb_build_object('op', 'summary', 'actor', enc))->'data';
+  SELECT e INTO v FROM jsonb_array_elements(o->'vehiculos') e WHERE e->>'id' = vid::text;
+  ASSERT (o->'permisos'->>'ver_vehiculos')::boolean AND NOT (o->'permisos'->>'vehiculos')::boolean AND v IS NOT NULL AND NOT v ? 'gastos' AND v->>'seguro_tel' = '900 100 200', 'el encargado ve el vehículo, no sus facturas';
+  o := r4_api(jsonb_build_object('op', 'summary', 'actor', com))->'data';
+  ASSERT jsonb_array_length(o->'vehiculos') = 0 AND NOT (o->'permisos'->>'ver_vehiculos')::boolean, 'el comercial no ve vehículos';
+  -- último cambio de aceite hace 11 meses a 134.200 km → toca a los 149.200: faltan 550 km (aviso)
+  SELECT id INTO pid FROM vehiculo_planes WHERE vehiculo_id = vid AND tipo = 'aceite';
+  r := r4_api(jsonb_build_object('op', 'vehiculo_plan_set', 'id', pid, 'ultimo_km', '134200', 'ultima_fecha', to_char(hoy - 330, 'YYYY-MM-DD'), 'actor', sec));
+  ASSERT r->>'ok' = 'true', 'último cambio: ' || r::text;
+  ASSERT (SELECT estado || '|' || faltan_km FROM r4_vehiculos_avisos() WHERE clase = 'plan' AND ref = pid::text) = 'proximo|550', 'aceite próximo por km';
+  -- lectura de km: la apunta quien lleva el vehículo; no baja ni salta sin sentido
+  r := r4_api(jsonb_build_object('op', 'vehiculo_km', 'id', vid, 'km', '149300', 'actor', enc));
+  ASSERT r->>'ok' = 'true' AND (r->>'avisos')::int = 2, 'km por el encargado: ' || r::text;
+  ASSERT (SELECT estado || '|' || faltan_km FROM r4_vehiculos_avisos() WHERE clase = 'plan' AND ref = pid::text) = 'vencido|-100', 'aceite vencido al pasar de 149.200 km';
+  r := r4_api(jsonb_build_object('op', 'vehiculo_km', 'id', vid, 'km', '100', 'actor', enc));
+  ASSERT r->>'ok' = 'false' AND r->>'error' LIKE '%no baja%', 'el cuentakilómetros no baja: ' || r::text;
+  r := r4_api(jsonb_build_object('op', 'vehiculo_km', 'id', vid, 'km', '1493000', 'actor', enc));
+  ASSERT r->>'ok' = 'false' AND r->>'error' LIKE '%revisa la cifra%', 'un cero de más: ' || r::text;
+  r := r4_api(jsonb_build_object('op', 'vehiculo_km', 'id', vid, 'km', '149000', 'corregir', true, 'actor', enc));
+  ASSERT r->>'ok' = 'false', 'corregir a la baja no es del encargado';
+  r := r4_api(jsonb_build_object('op', 'vehiculo_km', 'id', vid, 'km', '149310', 'fecha', to_char(hoy + 30, 'YYYY-MM-DD'), 'actor', enc));
+  ASSERT r->>'ok' = 'false' AND r->>'error' LIKE '%futura%' AND (SELECT km FROM vehiculos WHERE id = vid) = 149300, 'una lectura no lleva fecha futura: ' || r::text;
+  r := r4_api(jsonb_build_object('op', 'vehiculo_plan_hecho', 'id', pid, 'km', '1999999', 'actor', enc));
+  ASSERT r->>'ok' = 'false' AND (SELECT km FROM vehiculos WHERE id = vid) = 149300 AND (SELECT ultimo_km FROM vehiculo_planes WHERE id = pid) = 134200, '«hecho» no sirve para saltarse la guarda de km: ' || r::text;
+  ASSERT EXISTS (SELECT 1 FROM eventos WHERE ref = 'vehiculo:' || vid AND texto LIKE '4821 DEM marca 149.300 km (antes 148.650) · apuntado por encargado@r4.test.'), 'queda registrado quién apuntó los km';
+  r := r4_api(jsonb_build_object('op', 'vehiculo_km', 'id', vid, 'km', '149250', 'corregir', true, 'actor', sec));
+  ASSERT r->>'ok' = 'true' AND (SELECT km FROM vehiculos WHERE id = vid) = 149250, 'secretaría corrige una lectura';
+  -- factura de taller: total con IVA, lo hecho vuelve a contar, km del vehículo y apunte en costes indirectos
+  r := r4_api(jsonb_build_object('op', 'vehiculo_gasto_add', 'vehiculo_id', vid, 'concepto', 'Cambio de aceite y filtros', 'base', '1', 'actor', enc));
+  ASSERT (r->>'forbidden')::boolean, 'el encargado no apunta facturas';
+  r := r4_api(jsonb_build_object('op', 'vehiculo_gasto_add', 'vehiculo_id', vid, 'tipo', 'taller', 'proveedor', 'Talleres Demo', 'factura', 'T-2026-118', 'concepto', 'Cambio de aceite y filtros',
+        'base', '289.5', 'iva_pct', '21', 'km', '149350', 'planes', jsonb_build_array(pid::text), 'a_costes', true, 'actor', sec));
+  ASSERT r->>'ok' = 'true' AND r->>'coste_id' IS NOT NULL, 'factura de taller: ' || r::text; gid := (r->>'id')::bigint; cid := (r->>'coste_id')::bigint;
+  ASSERT (SELECT total FROM vehiculo_gastos WHERE id = gid) = 350.30 AND (SELECT trabajos FROM vehiculo_gastos WHERE id = gid) = '["Aceite y filtro de aceite"]'::jsonb, 'total con IVA y trabajos';
+  ASSERT (SELECT ultimo_km || '|' || ultima_fecha FROM vehiculo_planes WHERE id = pid) = '149350|' || hoy AND (SELECT km FROM vehiculos WHERE id = vid) = 149350, 'el aceite vuelve a contar y el vehículo sube de km';
+  ASSERT (SELECT estado FROM r4_vehiculos_avisos() WHERE clase = 'plan' AND ref = pid::text) = 'al_dia', 'aceite al día tras la factura';
+  ASSERT (SELECT tipo || '|' || categoria || '|' || importe || '|' || concepto FROM costes WHERE id = cid) = 'indirecto|vehiculo|289.50|Vehículo 4821 DEM · Cambio de aceite y filtros', 'apunte en costes indirectos';
+  r := r4_api(jsonb_build_object('op', 'vehiculo_gasto_add', 'vehiculo_id', vid, 'concepto', 'Del futuro', 'base', '10', 'fecha', to_char(hoy + 5, 'YYYY-MM-DD'), 'actor', sec));
+  ASSERT r->>'ok' = 'false' AND r->>'error' LIKE '%futura%', 'factura con fecha futura: ' || r::text;
+  r := r4_api(jsonb_build_object('op', 'vehiculo_gasto_add', 'vehiculo_id', vid, 'concepto', 'Km mal tecleados', 'base', '10', 'km', '100', 'planes', jsonb_build_array(pid::text), 'actor', sec));
+  ASSERT r->>'ok' = 'false' AND r->>'error' LIKE '%revisa los km%' AND (SELECT ultimo_km FROM vehiculo_planes WHERE id = pid) = 149350, 'factura de hoy con 100 km: ' || r::text;
+  r := r4_api(jsonb_build_object('op', 'vehiculo_gasto_add', 'vehiculo_id', vid, 'concepto', 'Un cero de más', 'base', '10', 'km', '1493500', 'actor', sec));
+  ASSERT r->>'ok' = 'false' AND (SELECT km FROM vehiculos WHERE id = vid) = 149350, 'factura con un cero de más en los km: ' || r::text;
+  -- una factura antigua no pisa un cambio más reciente
+  r := r4_api(jsonb_build_object('op', 'vehiculo_gasto_add', 'vehiculo_id', vid, 'fecha', to_char(hoy - 400, 'YYYY-MM-DD'), 'concepto', 'Aceite del año pasado', 'base', '240', 'km', '133000',
+        'planes', jsonb_build_array(pid::text), 'actor', dir));
+  ASSERT r->>'ok' = 'true' AND r->>'coste_id' IS NULL AND (SELECT ultimo_km FROM vehiculo_planes WHERE id = pid) = 149350 AND (SELECT km FROM vehiculos WHERE id = vid) = 149350, 'historial antiguo: ' || r::text;
+  -- ITV pasada: la factura trae el nuevo vencimiento
+  r := r4_api(jsonb_build_object('op', 'vehiculo_gasto_add', 'vehiculo_id', vid, 'tipo', 'itv', 'concepto', 'ITV', 'base', '45.31', 'vence', to_char(hoy + 365, 'YYYY-MM-DD'), 'actor', sec));
+  ASSERT r->>'ok' = 'true' AND (SELECT itv_vence FROM vehiculos WHERE id = vid) = hoy + 365
+     AND (SELECT estado FROM r4_vehiculos_avisos() WHERE vehiculo_id = vid AND ref = 'itv') = 'al_dia', 'ITV renovada';
+  r := r4_api(jsonb_build_object('op', 'vehiculo_gasto_add', 'vehiculo_id', vid, 'tipo', 'itv', 'concepto', 'ITV del año pasado', 'base', '45.31', 'fecha', to_char(hoy - 300, 'YYYY-MM-DD'),
+        'vence', to_char(hoy - 300 + 365, 'YYYY-MM-DD'), 'actor', sec));
+  ASSERT r->>'ok' = 'true' AND (SELECT itv_vence FROM vehiculos WHERE id = vid) = hoy + 365, 'una factura de ITV antigua no retrasa la fecha ya renovada: ' || (SELECT itv_vence::text FROM vehiculos WHERE id = vid);
+  -- factura antigua sin km de un aviso que nunca se había hecho: queda con su fecha y sin heredar km de otro día
+  SELECT id INTO n FROM vehiculo_planes WHERE vehiculo_id = vid AND tipo = 'frenos';
+  r := r4_api(jsonb_build_object('op', 'vehiculo_gasto_add', 'vehiculo_id', vid, 'concepto', 'Frenos hace meses', 'base', '120', 'fecha', to_char(hoy - 200, 'YYYY-MM-DD'), 'planes', jsonb_build_array(n::text), 'actor', sec));
+  ASSERT r->>'ok' = 'true' AND (SELECT ultimo_km IS NULL AND ultima_fecha = hoy - 200 FROM vehiculo_planes WHERE id = n), 'aviso hecho hace meses sin km: fecha sí, km sin dato';
+  -- borrar una factura borra su apunte en costes; un vehículo con facturas no se borra
+  r := r4_api(jsonb_build_object('op', 'vehiculo_gasto_del', 'id', gid, 'actor', sec));
+  ASSERT r->>'ok' = 'true' AND NOT EXISTS (SELECT 1 FROM costes WHERE id = cid), 'el apunte en costes se va con la factura';
+  ASSERT r4_api(jsonb_build_object('op', 'vehiculo_gasto_del', 'id', gid, 'actor', sec))->>'ok' = 'false' AND r4_api(jsonb_build_object('op', 'vehiculo_plan_del', 'id', 999999, 'actor', sec))->>'ok' = 'false'
+     AND r4_api(jsonb_build_object('op', 'vehiculo_del', 'id', 999999, 'actor', dir))->>'ok' = 'false', 'borrar algo que no existe lo dice';
+  r := r4_api(jsonb_build_object('op', 'vehiculo_del', 'id', vid, 'actor', dir));
+  ASSERT r->>'ok' = 'false' AND r->>'error' LIKE '%De baja%', 'no se borra un vehículo con historial: ' || r::text;
+  -- aviso propio por tiempo (extintor cada 12 meses, último hace 400 días → vencido); «hecho» lo pone al día
+  r := r4_api(jsonb_build_object('op', 'vehiculo_plan_set', 'vehiculo_id', vid, 'nombre', 'Extintor', 'tipo', 'extintor', 'actor', sec));
+  ASSERT r->>'ok' = 'false' AND r->>'error' LIKE '%cada cuántos%', 'un aviso necesita km o meses';
+  r := r4_api(jsonb_build_object('op', 'vehiculo_plan_set', 'vehiculo_id', vid, 'nombre', 'Extintor', 'tipo', 'extintor', 'cada_meses', '12', 'ultima_fecha', to_char(hoy - 400, 'YYYY-MM-DD'), 'actor', sec));
+  ASSERT r->>'ok' = 'true', 'aviso propio: ' || r::text; pid := (r->>'id')::bigint;
+  ASSERT (SELECT estado FROM r4_vehiculos_avisos() WHERE clase = 'plan' AND ref = pid::text) = 'vencido', 'extintor vencido';
+  ASSERT r4_vehiculo_aviso_txt('ITV', 'vencido', NULL, -3, hoy - 3) = 'ITV: venció hace 3 días' AND r4_vehiculo_aviso_txt('Aceite', 'proximo', 400, NULL, NULL) = 'Aceite: faltan 400 km'
+     AND r4_vehiculo_aviso_txt('Aceite', 'vencido', -1300, 20, hoy + 20) = 'Aceite: pasado por 1.300 km', 'frases de aviso';
+  -- ATLAS por WhatsApp (el encargado tiene el 600112233): consulta y lectura de km
+  r := r4_atlas('{"op":"contexto","telefono":"34600112233"}'::jsonb);
+  ASSERT r->'vehiculos'->0->>'matricula' = '4821DEM', 'contexto con vehículos: ' || (r->'vehiculos')::text;
+  r := r4_atlas('{"telefono":"600112233","accion":{"tipo":"vehiculos_consultar"}}'::jsonb);
+  ASSERT r->>'respuesta' LIKE '%4821 DEM · Furgoneta grande%' AND r->>'respuesta' LIKE '%⛔ Extintor: venció hace%' AND (r->>'avisos')::int >= 1, 'ATLAS · avisos de la flota: ' || r::text;
+  r := r4_atlas('{"telefono":"600112233","accion":{"tipo":"vehiculo_km","vehiculo":"la 4821","km":149900}}'::jsonb);
+  ASSERT r->>'respuesta' LIKE '✅ *4821 DEM* · 149.900 km apuntados.%' AND (SELECT km FROM vehiculos WHERE id = vid) = 149900, 'ATLAS · km por WhatsApp: ' || r::text;
+  r := r4_atlas('{"telefono":"600112233","accion":{"tipo":"vehiculo_km","vehiculo":"4821DEM","km":120000}}'::jsonb);
+  ASSERT r->>'respuesta' LIKE '%no baja%' AND (SELECT km FROM vehiculos WHERE id = vid) = 149900, 'ATLAS no baja los km';
+  r := r4_atlas('{"telefono":"600112233","accion":{"tipo":"vehiculo_km","km":150000}}'::jsonb);
+  ASSERT r->>'respuesta' LIKE '¿De qué vehículo?%4821 DEM%9001 DEM%', 'con dos vehículos pregunta cuál: ' || r::text;
+  UPDATE vehiculos SET alias = 'Furgo 100% B' WHERE id = vid2;
+  r := r4_atlas('{"telefono":"600112233","accion":{"tipo":"vehiculo_km","vehiculo":"B","km":150100}}'::jsonb);
+  ASSERT r->>'respuesta' LIKE 'No sé qué vehículo es «B»%' AND (SELECT km FROM vehiculos WHERE id = vid2) = 0, 'una letra no basta para elegir vehículo: ' || r::text;
+  r := r4_atlas(jsonb_build_object('telefono', '600112233', 'accion', jsonb_build_object('tipo', 'vehiculo_km', 'vehiculo', E'\\', 'km', 150100)));
+  ASSERT r->>'respuesta' LIKE '¿De qué vehículo?%' AND (SELECT km FROM vehiculos WHERE id = vid2) = 0, 'una barra invertida no hace de comodín: ' || r::text;
+  UPDATE vehiculos SET estado = 'baja' WHERE id = vid2;   -- con UN solo vehículo en servicio, «%%%» tampoco es «el único que hay»
+  r := r4_atlas('{"telefono":"600112233","accion":{"tipo":"vehiculo_km","vehiculo":"%%%","km":150200}}'::jsonb);
+  ASSERT r->>'respuesta' LIKE '¿De qué vehículo?%' AND (SELECT km FROM vehiculos WHERE id = vid) = 149900, 'un nombre hecho de comodines no elige vehículo: ' || r::text;
+  UPDATE vehiculos SET estado = 'activo' WHERE id = vid2;
+  r := r4_atlas('{"telefono":"600112233","accion":{"tipo":"vehiculo_km","vehiculo":"9001DEM","km":1999999}}'::jsonb);
+  ASSERT r->>'respuesta' LIKE '%revisa los kilómetros%' AND (SELECT km FROM vehiculos WHERE id = vid2) = 0, 'ATLAS tampoco acepta km imposibles en un vehículo sin lectura: ' || r::text;
+  r := r4_atlas('{"telefono":"600112233","accion":{"tipo":"vehiculos_consultar","vehiculo":"master"}}'::jsonb);
+  ASSERT r->>'respuesta' LIKE '🚐 *4821 DEM · Furgoneta grande*%149.900 km%Asistencia: 900 100 200%Extintor%', 'ATLAS · ficha rápida: ' || r::text;
+  -- «hecho» lo marca también quien lleva el vehículo
+  r := r4_api(jsonb_build_object('op', 'vehiculo_plan_hecho', 'id', pid, 'actor', enc));
+  ASSERT r->>'ok' = 'true' AND (SELECT estado FROM r4_vehiculos_avisos() WHERE clase = 'plan' AND ref = pid::text) = 'al_dia', 'extintor hecho';
+  -- 2ª pasada del Verifier: último cambio futuro, «hecho» con menos km que el cambio anterior, y factura con km imposibles en un contador a cero
+  r := r4_api(jsonb_build_object('op', 'vehiculo_plan_set', 'id', pid, 'ultima_fecha', to_char(hoy + 30, 'YYYY-MM-DD'), 'actor', sec));
+  ASSERT r->>'ok' = 'false' AND r->>'error' LIKE '%no puede ser futura%', 'el último cambio de un aviso no puede ser futuro: ' || r::text;
+  r := r4_api(jsonb_build_object('op', 'vehiculo_plan_set', 'vehiculo_id', vid, 'nombre', 'Botiquín', 'cada_meses', '12', 'ultima_fecha', to_char(hoy + 1, 'YYYY-MM-DD'), 'actor', sec));
+  ASSERT r->>'ok' = 'false' AND NOT EXISTS (SELECT 1 FROM vehiculo_planes WHERE nombre = 'Botiquín'), 'tampoco al crear el aviso: ' || r::text;
+  r := r4_api(jsonb_build_object('op', 'vehiculo_plan_hecho', 'id', pid, 'km', 50, 'actor', enc));
+  ASSERT r->>'ok' = 'false' AND r->>'error' LIKE '%no puede tener menos%' AND (SELECT ultimo_km FROM vehiculo_planes WHERE id = pid) > 50, 'quien no edita no marca «hecho» hacia atrás: ' || r::text;
+  r := r4_api(jsonb_build_object('op', 'vehiculo_gasto_add', 'vehiculo_id', vid2, 'concepto', 'Revisión', 'base', 10, 'km', 1600000, 'actor', sec));
+  ASSERT r->>'ok' = 'false' AND r->>'error' LIKE '%revisa los kilómetros%' AND NOT EXISTS (SELECT 1 FROM vehiculo_gastos WHERE vehiculo_id = vid2), 'la factura usa la misma guarda de km que «Apuntar km»: ' || r::text;
+  -- aviso diario al WhatsApp de Dirección: solo con WhatsApp configurado, una vez al día y cuando cambia algo (o los lunes)
+  UPDATE vehiculos SET seguro_vence = hoy - 2 WHERE id = vid;
+  PERFORM r4_api(jsonb_build_object('op', 'set_config', 'config', jsonb_build_object('evolution_url', '', 'wa_destino_direccion', ''), 'actor', dir));
+  r := r4_avisos_diarios();
+  ASSERT NOT (r->>'enviar')::boolean AND r->>'motivo' LIKE '%sin configurar%', 'sin WhatsApp no hay aviso: ' || r::text;
+  PERFORM r4_api(jsonb_build_object('op', 'set_config', 'config', jsonb_build_object('evolution_url', 'https://evo.r4.test/', 'evolution_instancia', 'ATLASR4',
+            'wa_destino_direccion', '34600000001, 34600000002', 'plataforma_url', 'https://r4.test'), 'actor', dir));
+  r := r4_avisos_diarios();
+  ASSERT (r->>'enviar')::boolean AND (r->>'vencidos')::int = 1 AND r->'wa'->>'text' LIKE '🚐 *R4 · Avisos de vehículos*%*4821 DEM · Furgoneta grande*%⛔ Seguro: venció hace 2 días%https://r4.test/#vehiculos'
+     AND r->'wa'->>'url' = 'https://evo.r4.test' AND r->'wa'->>'destino' LIKE '34600000001%', 'aviso diario: ' || r::text;
+  ASSERT (r4_avisos_diarios()->>'enviar')::boolean AND NOT EXISTS (SELECT 1 FROM r4_config WHERE clave = 'vehiculos_aviso_fecha' AND valor <> ''), 'preparar el aviso no lo da por enviado (si Evolution falla, se reintenta)';
+  ASSERT r4_avisos_diarios('{"op":"enviado","huella":"no-es-una-huella"}'::jsonb)->>'ok' = 'false', 'huella no válida';
+  ASSERT NOT (r4_avisos_diarios(jsonb_build_object('op', 'enviado', 'huella', repeat('0', 32)))->>'apuntado')::boolean
+     AND NOT EXISTS (SELECT 1 FROM r4_config WHERE clave = 'vehiculos_aviso_fecha' AND valor <> ''), 'una huella que no es la de los avisos de ahora no apunta nada';
+  o := r4_avisos_diarios(jsonb_build_object('op', 'fallo', 'error', E'HTTP 401 ·\n   apikey no válida'));
+  ASSERT o->>'ok' = 'true' AND EXISTS (SELECT 1 FROM eventos WHERE nivel = 'crit' AND ref = 'vehiculos' AND texto LIKE '%no llegó a un WhatsApp de Dirección (HTTP 401 · apikey no válida)%')
+     AND (r4_avisos_diarios()->>'enviar')::boolean, 'un envío fallido queda como evento crítico y no se da por enviado';
+  ASSERT (r4_avisos_diarios(jsonb_build_object('op', 'enviado', 'huella', r->>'huella'))->>'apuntado')::boolean, 'Evolution lo aceptó: se apunta';
+  ASSERT NOT (r4_avisos_diarios(jsonb_build_object('op', 'enviado', 'huella', r->>'huella'))->>'apuntado')::boolean, 'con dos números de Dirección se apunta una sola vez';
+  ASSERT NOT (r4_avisos_diarios()->>'enviar')::boolean, 'el mismo día no se repite';
+  UPDATE r4_config SET valor = to_char(hoy - 1, 'YYYY-MM-DD') WHERE clave = 'vehiculos_aviso_fecha';
+  ASSERT (r4_avisos_diarios()->>'enviar')::boolean = (extract(isodow FROM hoy) = 1), 'sin cambios solo se repite el lunes';
+  UPDATE r4_config SET valor = to_char(hoy - 1, 'YYYY-MM-DD') WHERE clave = 'vehiculos_aviso_fecha';
+  UPDATE vehiculos SET itv_vence = hoy + 3 WHERE id = vid;
+  r := r4_avisos_diarios();
+  ASSERT (r->>'enviar')::boolean AND r->'wa'->>'text' LIKE '%⚠️ ITV: el %(3 días)%', 'si cambia lo que hay que avisar, se envía: ' || r::text;
+  PERFORM r4_api(jsonb_build_object('op', 'set_config', 'config', jsonb_build_object('vehiculos_aviso_wa', 'false'), 'actor', dir));
+  UPDATE r4_config SET valor = '' WHERE clave = 'vehiculos_aviso_fecha';
+  ASSERT NOT (r4_avisos_diarios()->>'enviar')::boolean, 'aviso diario desactivado';
+  -- margen de aviso configurable y vehículo de baja sin avisos
+  PERFORM r4_api(jsonb_build_object('op', 'set_config', 'config', jsonb_build_object('vehiculos_aviso_dias', '2', 'vehiculos_aviso_wa', 'true'), 'actor', dir));
+  ASSERT (SELECT estado FROM r4_vehiculos_avisos() WHERE vehiculo_id = vid AND ref = 'itv') = 'al_dia', 'con 2 días de margen, una ITV a 3 días aún no avisa';
+  PERFORM r4_api(jsonb_build_object('op', 'set_config', 'config', jsonb_build_object('vehiculos_aviso_dias', '30'), 'actor', dir));
+  r := r4_api(jsonb_build_object('op', 'vehiculo_set', 'id', vid, 'estado', 'baja', 'itv_vence', '', 'actor', sec));
+  ASSERT r->>'ok' = 'true' AND (SELECT itv_vence FROM vehiculos WHERE id = vid) IS NULL AND NOT EXISTS (SELECT 1 FROM r4_vehiculos_avisos() WHERE vehiculo_id = vid), 'de baja: sin avisos';
+  r := r4_api(jsonb_build_object('op', 'vehiculo_del', 'id', vid2, 'actor', dir));
+  ASSERT r->>'ok' = 'true' AND NOT EXISTS (SELECT 1 FROM vehiculos WHERE id = vid2), 'un alta equivocada sí se borra';
+  PERFORM r4_api(jsonb_build_object('op', 'set_config', 'config', jsonb_build_object('evolution_url', '', 'evolution_instancia', '', 'wa_destino_direccion', '', 'plataforma_url', ''), 'actor', dir));
+  RAISE NOTICE 'Vehículos v1.10: OK';
 END $t$;
 ROLLBACK;

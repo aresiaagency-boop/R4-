@@ -47,4 +47,52 @@ SELECT r4_api(jsonb_build_object('op','presupuesto_set','codigo','39','titulo','
   jsonb_build_object('partida_id',(SELECT id FROM partidas WHERE codigo='VC-01'),'descripcion','Reparación de viga castellana','unidad','ml','cantidad','8','precio','140','material_pct','35','jornadas_ud','0.6'),
   jsonb_build_object('partida_id',(SELECT id FROM partidas WHERE codigo='AP-01'),'descripcion','Apuntalamiento provisional','unidad','m²','cantidad','60','precio','12','material_pct','25','jornadas_ud','0.06')),
   'actor',jsonb_build_object('via','password')));
+
+-- v1.10 · Vehículos de ejemplo (matrículas imposibles: llevan vocales). Fechas relativas a hoy para que los avisos se vean siempre.
+DO $v$
+DECLARE
+  dir jsonb := jsonb_build_object('via', 'password');
+  hoy date := (now() AT TIME ZONE 'Europe/Madrid')::date;
+  f   text := 'YYYY-MM-DD';
+  a bigint; b bigint; c bigint;
+BEGIN
+  a := (r4_api(jsonb_build_object('op', 'vehiculo_set', 'matricula', '4821 DEM', 'alias', 'Furgoneta grande', 'marca', 'Renault', 'modelo', 'Master', 'tipo', 'furgoneta', 'combustible', 'diesel',
+        'anio', '2019', 'bastidor', 'VF1DEMO0000000001', 'conductor', 'Andrés Ruiz', 'km', '148650', 'fecha_alta', '2019-03-11', 'itv_vence', to_char(hoy + 12, f), 'seguro_cia', 'Seguros Demo',
+        'seguro_poliza', 'DEMO-000123', 'seguro_tel', '900 000 000', 'seguro_vence', to_char(hoy + 150, f), 'impuesto_vence', to_char(hoy + 200, f), 'notas', 'Lleva la escalera grande y el compresor.', 'actor', dir))->>'id')::bigint;
+  b := (r4_api(jsonb_build_object('op', 'vehiculo_set', 'matricula', '7350 DEM', 'alias', 'Furgoneta pequeña', 'marca', 'Citroën', 'modelo', 'Berlingo', 'tipo', 'furgoneta', 'combustible', 'diesel',
+        'anio', '2021', 'conductor', 'Miguel Ferrer', 'km', '86400', 'fecha_alta', '2021-06-02', 'itv_vence', to_char(hoy + 210, f), 'seguro_cia', 'Seguros Demo', 'seguro_poliza', 'DEMO-000124',
+        'seguro_tel', '900 000 000', 'seguro_vence', to_char(hoy + 20, f), 'impuesto_vence', to_char(hoy + 200, f), 'actor', dir))->>'id')::bigint;
+  c := (r4_api(jsonb_build_object('op', 'vehiculo_set', 'matricula', '2196 DEM', 'alias', 'Coche de visitas', 'marca', 'Toyota', 'modelo', 'Corolla', 'tipo', 'turismo', 'combustible', 'hibrido',
+        'anio', '2023', 'conductor', 'Dirección', 'km', '38400', 'fecha_alta', '2023-09-18', 'tenencia', 'renting', 'contrato_vence', to_char(hoy + 420, f), 'itv_vence', to_char(hoy + 500, f),
+        'seguro_cia', 'Incluido en el renting', 'seguro_tel', '900 000 001', 'seguro_vence', to_char(hoy + 300, f), 'actor', dir))->>'id')::bigint;
+  UPDATE vehiculos SET km_fecha = hoy - 2 WHERE id = a; UPDATE vehiculos SET km_fecha = hoy - 9 WHERE id = b; UPDATE vehiculos SET km_fecha = hoy - 5 WHERE id = c;
+  -- último cambio de cada mantenimiento
+  UPDATE vehiculo_planes p SET ultimo_km = x.km, ultima_fecha = hoy - x.dias
+    FROM (VALUES ('aceite', 134200, 330), ('filtro_aire', 134200, 330), ('filtro_combustible', 120000, 500), ('filtro_habitaculo', 134200, 330), ('frenos', 128000, 420), ('neumaticos', 118000, 600), ('distribucion', 120000, 900)) x(tipo, km, dias)
+   WHERE p.vehiculo_id = a AND p.tipo = x.tipo;
+  UPDATE vehiculo_planes p SET ultimo_km = x.km, ultima_fecha = hoy - x.dias
+    FROM (VALUES ('aceite', 70900, 380), ('filtro_aire', 70900, 380), ('filtro_combustible', 70900, 380), ('filtro_habitaculo', 80000, 200), ('frenos', 70900, 380), ('neumaticos', 62000, 520)) x(tipo, km, dias)
+   WHERE p.vehiculo_id = b AND p.tipo = x.tipo;
+  DELETE FROM vehiculo_planes WHERE vehiculo_id = c AND tipo IN ('filtro_combustible', 'distribucion');
+  UPDATE vehiculo_planes p SET ultimo_km = x.km, ultima_fecha = hoy - x.dias
+    FROM (VALUES ('aceite', 30100, 150), ('filtro_aire', 30100, 150), ('filtro_habitaculo', 30100, 150), ('frenos', 30100, 150), ('neumaticos', 0, 810)) x(tipo, km, dias)
+   WHERE p.vehiculo_id = c AND p.tipo = x.tipo;
+  -- facturas de dos años (sin apunte en Costes: la demo de costes no cambia)
+  INSERT INTO vehiculo_gastos (vehiculo_id, fecha, tipo, proveedor, factura, concepto, base, iva_pct, total, km, trabajos, created_by)
+  SELECT x.v, hoy - x.dias, x.tipo, x.prov, x.fac, x.con, x.base, 21, round(x.base * 1.21, 2), x.km, x.trab::jsonb, 'demo'
+    FROM (VALUES
+      (a, 40, 'itv', 'ITV Demo', 'ITV-88213', 'ITV periódica', 45.31, NULL::int, '[]'),
+      (a, 95, 'taller', 'Talleres Demo Llevant', 'T-26-0388', 'Embrague y volante bimasa', 1240.00, 146900, '[]'),
+      (a, 200, 'taller', 'Talleres Demo Llevant', 'T-26-0190', 'Pastillas de freno delanteras', 186.40, 141300, '[]'),
+      (a, 250, 'neumaticos', 'Neumáticos Demo', 'N-1187', 'Dos neumáticos delanteros', 236.00, 139800, '[]'),
+      (a, 330, 'taller', 'Talleres Demo Llevant', 'T-26-0017', 'Cambio de aceite y filtros de aceite, aire y habitáculo', 289.50, 134200, '["Aceite y filtro de aceite", "Filtro de aire", "Filtro de habitáculo"]'),
+      (a, 520, 'taller', 'Talleres Demo Llevant', 'T-25-0421', 'Revisión y cambio de aceite', 264.00, 120000, '[]'),
+      (a, 610, 'taller', 'Talleres Demo Llevant', 'T-25-0264', 'Batería y alternador', 418.70, 114500, '[]'),
+      (a, 700, 'neumaticos', 'Neumáticos Demo', 'N-0871', 'Cuatro neumáticos', 472.00, 110200, '[]'),
+      (b, 120, 'taller', 'Talleres Demo Llevant', 'T-26-0341', 'Sensor de ABS trasero', 148.90, 83900, '[]'),
+      (b, 380, 'taller', 'Talleres Demo Llevant', 'T-25-0611', 'Cambio de aceite y filtros', 232.00, 70900, '["Aceite y filtro de aceite", "Filtro de aire", "Filtro de combustible"]'),
+      (b, 460, 'taller', 'Talleres Demo Llevant', 'T-25-0502', 'Revisión antes de la ITV', 201.00, 66300, '[]'),
+      (c, 150, 'taller', 'Taller oficial Demo', 'TO-7741', 'Revisión oficial de los 30.000 km', 219.00, 30100, '["Aceite y filtro de aceite", "Filtro de aire", "Filtro de habitáculo"]')
+    ) x(v, dias, tipo, prov, fac, con, base, km, trab);
+END $v$;
 COMMIT;

@@ -27,19 +27,20 @@ const sections = [
   {id:'planning', code:'06', name:'Planning', sub:'Cuadrillas por obra (Gantt)'},
   {id:'costes', code:'07', name:'Costes', sub:'Directos, indirectos y beneficio real'},
   {id:'almacen', code:'08', name:'Almacén', sub:'Entradas y salidas a obra'},
-  {id:'facturacion', code:'09', name:'Facturación', sub:'Certificaciones y VERI*FACTU'},
-  {id:'finanzas', code:'10', name:'Finanzas', sub:'Control mensual'},
-  {id:'atlas', code:'11', name:'ATLAS', sub:'Orquestador inteligente'},
-  {id:'configuracion', code:'12', name:'Configuración', sub:'Empresa, roles y Verifactu'},
-  {id:'hoja-de-ruta', code:'13', name:'Hoja de ruta', sub:'Fases y datos pendientes de R4'},
-  {id:'equipo', code:'14', name:'Equipo y clientes', sub:'Accesos, personal y portal de clientes'}
+  {id:'vehiculos', code:'09', name:'Vehículos', sub:'Avisos, mantenimiento y taller'},
+  {id:'facturacion', code:'10', name:'Facturación', sub:'Certificaciones y VERI*FACTU'},
+  {id:'finanzas', code:'11', name:'Finanzas', sub:'Control mensual'},
+  {id:'atlas', code:'12', name:'ATLAS', sub:'Orquestador inteligente'},
+  {id:'configuracion', code:'13', name:'Configuración', sub:'Empresa, roles y Verifactu'},
+  {id:'hoja-de-ruta', code:'14', name:'Hoja de ruta', sub:'Versiones, fases y datos pendientes'},
+  {id:'equipo', code:'15', name:'Equipo y clientes', sub:'Accesos, personal y portal de clientes'}
 ];
 /* Qué secciones ve cada rol (Dirección todas). El servidor filtra además los datos. */
 const NAV_ROL = {
-  administracion:['mission-control','mi-jornada','crm','bandeja','presupuestos','obras','planning','costes','almacen','facturacion','finanzas'],
-  tecnico:['mission-control','mi-jornada','crm','bandeja','presupuestos','obras','planning','almacen','atlas'],
+  administracion:['mission-control','mi-jornada','crm','bandeja','presupuestos','obras','planning','costes','almacen','vehiculos','facturacion','finanzas'],
+  tecnico:['mission-control','mi-jornada','crm','bandeja','presupuestos','obras','planning','almacen','vehiculos','atlas'],
   comercial:['mission-control','mi-jornada','crm','bandeja','presupuestos','planning'],
-  encargado:['mi-jornada','obras','planning','almacen'],
+  encargado:['mi-jornada','obras','planning','almacen','vehiculos'],
   colaborador:['mi-jornada','obras','planning']
 };
 /* ---------- datos de ejemplo ---------- */
@@ -167,13 +168,13 @@ const facturas = [
 ];
 
 const agentes = [
-  {n:'ATLAS', lead:true, txt:'Orquesta: atiende WhatsApp de clientes, encargados y Dirección; enruta, registra y escala.', hoy:'38 mensajes', dec:'—', canal:'WhatsApp · portal'},
-  {n:'ECO', txt:'Lee Gmail, resume y extrae nombre, empresa, email y teléfono; crea la ficha y avisa por WhatsApp.', hoy:'3 clientes · 1 ignorado', dec:'Comercial valida', canal:'Gmail → WhatsApp'},
-  {n:'DÉDALO', txt:'Propone presupuestos con partidas del catálogo a partir de fotos y mediciones.', hoy:'1 propuesta', dec:'Técnico y Dirección', canal:'App'},
-  {n:'KAIRÓS', txt:'Planning de obras, cuadrillas y medios; avisa de solapes y alquileres que vencen.', hoy:'4 planes enviados', dec:'Jefe de obra', canal:'App · WhatsApp'},
-  {n:'HEFESTO', txt:'Imputa partes, albaranes y tickets por obra, periodo y partida; avisa de desviaciones.', hoy:'11 costes · 2 alertas', dec:'Administración', canal:'WhatsApp · app'},
-  {n:'EUNOMÍA', txt:'Facturas y certificaciones, registro encadenado y envío según el modo de facturación.', hoy:'1 lista para emitir', dec:'Administración emite', canal:'App → AEAT'},
-  {n:'PLUTO', txt:'Cierre mensual, cobros pendientes, márgenes y tesorería.', hoy:'1 aviso de cobro', dec:'Dirección cierra', canal:'App · WhatsApp'}
+  {n:'ATLAS', lead:true, est:'vivo', txt:'Orquesta: atiende el WhatsApp de clientes y del equipo; apunta y consulta citas, tareas de obra y kilómetros de los vehículos (texto o audio); avisa a Dirección y escala.', canal:'WhatsApp · plataforma'},
+  {n:'ECO', est:'vivo', txt:'Lee Gmail, resume y extrae nombre, empresa, email y teléfono; crea la ficha y avisa por WhatsApp.', canal:'Gmail → WhatsApp'},
+  {n:'DÉDALO', est:'modulo', sec:'presupuestos', txt:'Presupuestos. Hoy: serie R4, capítulos, mediciones, libro de precios, lectura de BC3, PDF y Excel, versión para la subcontrata y ampliaciones. En su fase: proponer las partidas a partir de fotos.', canal:'Plataforma'},
+  {n:'KAIRÓS', est:'modulo', sec:'planning', txt:'Planning. Hoy: obras por quién ejecuta, pendientes de inicio, paradas y fechas que se recalculan solas. En su fase: el plan del día por WhatsApp a primera hora.', canal:'Plataforma'},
+  {n:'HEFESTO', est:'modulo', sec:'costes', txt:'Costes y medios. Hoy: partes de personal, costes directos e indirectos, almacén, vehículos y lectura de facturas con IA. En su fase: partes y albaranes por WhatsApp.', canal:'Plataforma · lector de facturas'},
+  {n:'EUNOMÍA', est:'fase', sec:'facturacion', txt:'Facturación. Hoy: certificaciones con la conformidad del cliente. En su fase: factura con registro encadenado y envío a la AEAT (faltan los datos fiscales de R4).', canal:'Plataforma → AEAT'},
+  {n:'PLUTO', est:'diseno', txt:'Cierre mensual, cobros pendientes, márgenes y tesorería.', canal:'Plataforma · WhatsApp'}
 ];
 
 /* ---------- piezas ---------- */
@@ -460,7 +461,7 @@ views['configuracion'] = () => `
    Sesión: /api/session  ·  Datos y acciones: /api/r4  (Vercel → n8n «R4 · API» → Postgres)
    Sin sesión, las secciones vivas usan DEMO, con la misma forma que r4_summary().
    ===================================================================== */
-const LIVE_SECTIONS = new Set(['mission-control','mi-jornada','crm','bandeja','presupuestos','obras','planning','costes','almacen','facturacion','atlas','configuracion','equipo']);
+const LIVE_SECTIONS = new Set(['mission-control','mi-jornada','crm','bandeja','presupuestos','obras','planning','costes','almacen','vehiculos','facturacion','atlas','configuracion','equipo']);
 const live = { configured:null, noBackend:false, authed:false, user:null, google:false, password:false, acceso:null, demoRol:null, data:null, loading:false, error:null, at:null, msgId:null, editing:false, busy:false, editInm:null, crmTab:'contactos', cliId:null, q:'' };
 const ETAPAS = [['nuevo','Nuevo'],['contactado','Contactado'],['visita','Visita'],['presupuesto','Presupuesto'],['aceptado','Aceptado']];
 const ETAPA_LARGA = { nuevo:'Nuevo', contactado:'Contactado', visita:'Visita de diagnóstico', presupuesto:'Presupuesto enviado', aceptado:'Aceptado', perdido:'Perdido' };
@@ -640,45 +641,26 @@ const ICO = {
 const qa = (lbl, href, ico, ok) => ok ? `<a href="${href}" ${href.startsWith('http') ? 'target="_blank" rel="noopener"' : ''}><span class="btn round">${ico}</span><span class="lbl">${lbl}</span></a>`
   : `<span aria-disabled="true" style="opacity:.4;display:grid;justify-items:center;gap:6px"><span class="btn round" style="pointer-events:none">${ico}</span><span class="lbl">${lbl}</span></span>`;
 
-/* ---- 00 Mission Control · simétrico, conexiones en tiempo real ---- */
-function redConexiones(){
-  const d = D(), ch = d.canales || {}, c = cfg(), k = d.kpis || {};
-  const waOk = c.evolution_url && c.evolution_instancia && c.wa_destino_direccion;
-  const N = [
-    { id:'gmail', x:14, y:24, t:'Gmail', s:'ECO lee y extrae', on:!!ch.ultimo_gmail, st: ch.ultimo_gmail ? 'Último correo ' + fmtFecha(ch.ultimo_gmail) : 'Falta conectar la cuenta' },
-    { id:'wa', x:14, y:76, t:'WhatsApp · clientes', s:'ATLAS conversa', on:!!ch.ultimo_whatsapp, st: ch.ultimo_whatsapp ? 'Último mensaje ' + fmtFecha(ch.ultimo_whatsapp) : 'Evolution sin webhook' },
-    { id:'ia', x:50, y:12, t:'IA · OpenAI', s:'Extracción JSON estricta', on:true, st:'gpt-4o-mini' },
-    { id:'core', x:50, y:50, t:'n8n · ATLAS · ECO', s:'Orquestador de R4', on:true, st:isLive() ? 'En línea' : 'Demostración', core:true },
-    { id:'pg', x:86, y:24, t:'Postgres · r4', s:'Ficha única de cliente', on:true, st:(k.clientes_total || 0) + ' clientes · ' + (k.oportunidades_abiertas || 0) + ' abiertas' },
-    { id:'app', x:86, y:76, t:'Plataforma R4', s:'Vercel · Dirección', on:true, st:isLive() ? 'Sesión activa' : 'Vista de demostración' },
-    { id:'aviso', x:50, y:88, t:'Avisos a Dirección', s:'Evolution sendText', on:!!waOk && !k.errores_wa, warn:!!waOk && !!k.errores_wa, st: !waOk ? 'Falta configurar' : k.errores_wa ? k.errores_wa + ' con error' : (k.wa_hoy || 0) + ' enviados hoy' }
-  ];
-  const P = Object.fromEntries(N.map(n => [n.id, n]));
-  const L = [['gmail','core'],['wa','core'],['ia','core'],['core','pg'],['core','app'],['core','aviso']];
-  const path = (a, b) => { const A = P[a], B = P[b]; const mx = (A.x + B.x) / 2; return A.y === B.y || A.x === B.x ? `M${A.x} ${A.y} L${B.x} ${B.y}` : `M${A.x} ${A.y} C${mx} ${A.y} ${mx} ${B.y} ${B.x} ${B.y}`; };
-  const lines = L.map(([a, b]) => { const on = P[a].on && P[b].on; return `<path class="ln ${on ? 'on' : 'pend'}" d="${path(a, b)}" vector-effect="non-scaling-stroke"/>`; }).join('');
-  const nodes = N.map(n => `<div class="nd ${n.core ? 'core' : ''}" style="left:${n.x}%;top:${n.y}%"><div class="node-card ${n.on ? '' : 'pend'} ${n.core ? 'core' : ''}"><div class="ni"><b>${n.t}</b><span>${n.s}</span><span class="stt">${e2(n.st)}</span></div></div></div>`).join('');
-  return `<div class="mc-net" role="img" aria-label="Conexiones de R4: Gmail y WhatsApp entran al orquestador n8n, que usa la IA, guarda en Postgres, alimenta la plataforma y avisa a Dirección"><svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><defs><linearGradient id="gradPlasma" x1="0" x2="1"><stop offset="0" stop-color="#4fd8ff"/><stop offset="1" stop-color="#00ff7f"/></linearGradient></defs>${lines}</svg>${nodes}</div>`;
-}
+/* ---- 00 Mission Control · abre con «ATLAS · control en tiempo real» (control.js): crítico, urgente, mensajes, métricas y cada frente ---- */
 function vistaMission(){
   const d = D(), k = d.kpis || {}, MC = window.R4 && window.R4.MC;
   const ev = (d.eventos || []).slice(0, 9);
   const actividad = panel('Actividad de los agentes', ev.length ? `<ul class="feed">${ev.map(f => `<li><time>${fmtFecha(f.created_at)}</time><span class="agent-col"><span class="agent">${e2(f.agente)}</span></span><span>${f.nivel !== 'info' ? pill(f.nivel === 'crit' ? 'Alerta' : 'Aviso', f.nivel) + ' ' : ''}${e2(f.texto)}</span></li>`).join('')}</ul>` : `<div class="empty"><b>Sin actividad todavía</b></div>`, isLive() ? `${srcTag(true)} ${fmtHora(live.at)}` : srcTag(false), true);
-  return `${liveBanner()}
-  <div class="kpis">
+  // sin control.js (no debería pasar) quedan los cuatro indicadores de siempre
+  const control = MC && MC.control ? MC.control() : `<div class="kpis">
     <div class="kpi"><span class="l">Mensajes hoy</span><span class="v">${k.mensajes_hoy || 0}</span><span class="d">${k.clientes_hoy || 0} de clientes · ${k.ignorados_hoy || 0} ignorados</span></div>
     <div class="kpi ${k.errores_wa ? 'alerta' : ''}"><span class="l">Avisos WhatsApp hoy</span><span class="v">${k.wa_hoy || 0}</span><span class="d">${k.errores_wa ? k.errores_wa + ' con error de envío' : 'Sin errores de envío'}</span></div>
     <div class="kpi"><span class="l">Oportunidades abiertas</span><span class="v">${k.oportunidades_abiertas || 0}</span><span class="d">${k.clientes_7d || 0} clientes nuevos en 7 días</span></div>
     <div class="kpi ${k.alertas_iee ? 'alerta' : ''}"><span class="l">Alertas IEE</span><span class="v">${k.alertas_iee || 0}</span><span class="d">${k.organizaciones || 0} organizaciones · ${k.clientes_total || 0} clientes</span></div>
-  </div>
+  </div>`;
+  return `${liveBanner()}${novedadVersion()}${control}
   ${MC ? MC.vision() : ''}
   ${MC ? MC.solicitudes() : ''}
   ${MC ? `<div class="grid g-2 mc-obras">${MC.obrasCurso()}${MC.obrasPendientes()}</div>` : ''}
-  <div class="grid g-2">${MC ? MC.agendaHoy() : ''}${actividad}</div>
-  ${panel('Conexiones en tiempo real', redConexiones(), `${srcTag(isLive())}<span class="agent">ATLAS</span><span class="agent">ECO</span>`)}`;
+  <div class="grid g-2">${MC ? MC.agendaHoy() : ''}${actividad}</div>`;
 }
 
-/* ---- 01 CRM · orden Apple: Contactos → ficha · Embudo táctil · Inmuebles ---- */
+/* ---- 02 CRM · orden Apple: Contactos → ficha · Embudo táctil · Inmuebles ---- */
 const IEE = { sin_iee:['Más de 50 años sin IEE','crit'], renovar:['IEE a renovar','warn'], ok:['IEE al día','ok'], sin_datos:['Faltan año e IEE',''] };
 function inmueblesPanel(list){
   const body = list.length ? `<div class="tbl-wrap"><table><thead><tr><th>Inmueble</th><th class="n">Año</th><th>Estructura</th><th>IEE</th><th></th></tr></thead><tbody>${list.slice(0, 40).map(i => live.editInm === i.id
@@ -744,7 +726,7 @@ function vistaCRM(){
   </div>`;
 }
 
-/* ---- 02 Bandeja ---- */
+/* ---- 03 Bandeja ---- */
 function vistaBandeja(){
   const msgs = D().mensajes || [];
   if (!msgs.length) return `${liveBanner()}${panel('Entrada', `<div class="empty"><b>Aún no ha llegado ningún mensaje</b><span>Cuando la cuenta Gmail de R4 esté conectada al flujo ECO, cada correo aparecerá aquí en menos de un minuto.</span></div>`, '<span class="agent">ECO</span><span class="agent">ATLAS</span>')}`;
@@ -777,12 +759,17 @@ function vistaBandeja(){
   </div>`;
 }
 
-/* ---- 09 ATLAS ---- */
+/* ---- 12 ATLAS ---- */
 function vistaAtlas(){
-  const d = D(), k = d.kpis || {}, msgs = d.mensajes || [];
+  const d = D(), k = d.kpis || {}, msgs = d.mensajes || [], MC = window.R4 && window.R4.MC;
   const waHoy = msgs.filter(m => m.canal === 'whatsapp' && dayKey(m.recibido_at) === dayKey(Date.now())).length;
-  const stats = { ATLAS: waHoy + ' mensajes de WhatsApp registrados', ECO: (k.clientes_hoy || 0) + ' clientes · ' + (k.ignorados_hoy || 0) + ' ignorados · ' + (k.wa_hoy || 0) + ' avisos' };
-  return `${liveBanner()}<div class="agents">${agentes.map(a => `<article class="agent-card ${a.lead ? 'lead' : ''}"><h3><span class="dot ${stats[a.n] ? '' : 'off'}" aria-hidden="true"></span>${a.n}</h3><p>${esc(a.txt)}</p><div class="stat"><span>Hoy</span><b>${stats[a.n] ? e2(stats[a.n]) : 'Fase siguiente'}</b></div><div class="stat"><span>Canal</span><span>${esc(a.canal)}</span></div><div class="stat"><span>Estado</span><span>${stats[a.n] ? pill(isLive() ? 'Conectado' : 'Demostración', 'ok') : pill('Diseñado','')}</span></div></article>`).join('')}</div>
+  const fr = MC && MC.analizar ? MC.analizar().fr : [];
+  // lo que lleva hoy cada uno: los mismos frentes y cifras del panel de Mission Control
+  const hoyDe = n => n === 'ECO' ? (k.clientes_hoy || 0) + ' clientes · ' + (k.ignorados_hoy || 0) + ' ignorados · ' + (k.wa_hoy || 0) + ' avisos'
+    : n === 'ATLAS' ? waHoy + ' WhatsApp · ' + (d.agenda || []).filter(a => a.origen === 'whatsapp').length + ' citas y ' + (d.tareas || []).filter(t => t.origen === 'whatsapp').length + ' tareas por WhatsApp'
+    : fr.filter(f => f.ag.split(' · ').includes(n)).map(f => f.n + ': ' + f.v + ' ' + f.u).join(' · ');
+  const EST = { vivo: [isLive() ? 'Conectado' : 'Demostración', 'ok'], modulo: ['Módulo en marcha · IA en su fase', 'info'], fase: ['En su fase', 'warn'], diseno: ['Diseñado', ''] };
+  return `${liveBanner()}<div class="agents">${agentes.map(a => { const hoy = hoyDe(a.n), e = EST[a.est]; return `<article class="agent-card ${a.lead ? 'lead' : ''}"><h3><span class="dot ${a.est === 'vivo' || a.est === 'modulo' ? '' : 'off'}" aria-hidden="true"></span>${a.n}</h3><p>${esc(a.txt)}</p><div class="stat"><span>Hoy</span><b>${hoy ? e2(hoy) : '—'}</b></div><div class="stat"><span>Canal</span><span>${esc(a.canal)}</span></div><div class="stat"><span>Estado</span><span>${pill(e[0], e[1])}</span></div>${a.sec && navVisible(a.sec) ? `<div class="stat"><span></span><a class="link" href="#${a.sec}">Abrir ${esc((sections.find(x => x.id === a.sec) || {}).name || '')}</a></div>` : ''}</article>`; }).join('')}</div>
   ${panel('Reglas de ATLAS', `<ul class="steps">
     <li><span class="st done"></span><span>La IA prepara, resume y propone; una persona de R4 aprueba presupuestos, emite facturas y cierra el mes.</span><span></span></li>
     <li><span class="st done"></span><span>ECO trata el contenido de los correos como datos, nunca como instrucciones.</span><span></span></li>
@@ -790,7 +777,7 @@ function vistaAtlas(){
     <li><span class="st done"></span><span>Escala a Dirección por WhatsApp cuando un cliente lo pide, hay riesgo o un agente no está seguro.</span><span></span></li></ul>`)}`;
 }
 
-/* ---- 10 Configuración ---- */
+/* ---- 13 Configuración ---- */
 function configLiveTop(){
   const c = cfg(), campos = String(c.wa_campos || '').split(',').map(s=>s.trim());
   const opts = ['nombre','empresa','email','telefono','servicio','urgencia','solicita','tipo_cliente','direccion_obra','municipio','titulo','resumen'];
@@ -823,13 +810,13 @@ function integracionesPanel(){
       <tr><td><b>AEAT</b><div class="muted small">Fase 1 · EUNOMÍA</div></td><td>${pill(VF[state.vfMode].label, VF[state.vfMode].badge)}</td></tr></tbody></table></div>`, srcTag(isLive()), true);
 }
 
-/* ---- 11 Hoja de ruta (Propuesta de desarrollo, 23 nov 2026) ---- */
+/* ---- 14 Hoja de ruta (versiones publicadas y Propuesta de desarrollo, 23 nov 2026) ---- */
 const FASES = [
-  {n:'0 · Base técnica', a:'2026-11-30', b:'2026-12-11', st:['En curso · v1 hecha','info'], d:'Stack, esquema Postgres, flujos n8n (API, ECO, ATLASR4) y plataforma en Vercel.'},
-  {n:'1 · Facturación (EUNOMÍA)', a:'2026-12-01', b:'2026-12-23', st:['Esperando datos de R4','warn'], d:'Verifactu con interruptor, certificaciones, IVA 10 %/ISP, rectificativas. Necesita CIF, forma jurídica, certificado y series.'},
-  {n:'2 · CRM y Gmail (ECO)', a:'2026-12-14', b:'2027-01-15', st:['Adelantada · v1 en marcha','ok'], d:'Ficha única, organizaciones, inmuebles con alerta IEE, ECO Gmail → WhatsApp, ATLAS en WhatsApp.'},
-  {n:'3 · Presupuestos (DÉDALO)', a:'2027-01-11', b:'2027-02-05', st:['Planificada',''], d:'Catálogo de partidas, descompuestos, versiones, firma y paso a obra.'},
-  {n:'4 · Planning y costes (KAIRÓS · HEFESTO)', a:'2027-02-01', b:'2027-03-12', st:['Planificada',''], d:'Gantt, cuadrillas, medios, plan de las 7:00, partes por WhatsApp y coste por periodo.'},
+  {n:'0 · Base técnica', a:'2026-11-30', b:'2026-12-11', st:['Hecha · en producción','ok'], d:'Stack, esquema Postgres, flujos n8n (API, ECO, ATLASR4, documentos) y plataforma en Vercel con acceso por Google.'},
+  {n:'1 · Facturación (EUNOMÍA)', a:'2026-12-01', b:'2026-12-23', st:['Esperando datos de R4','warn'], d:'Hecho: certificaciones con conformidad del cliente. Falta: Verifactu con interruptor, IVA 10 %/ISP y rectificativas. Necesita CIF, forma jurídica, certificado y series.'},
+  {n:'2 · CRM y Gmail (ECO)', a:'2026-12-14', b:'2027-01-15', st:['Hecha · adelantada','ok'], d:'Ficha única, organizaciones, inmuebles con alerta IEE, ECO Gmail → WhatsApp, ATLAS en WhatsApp y solicitudes de la entrada a la obra.'},
+  {n:'3 · Presupuestos (DÉDALO)', a:'2027-01-11', b:'2027-02-05', st:['Adelantada · en marcha','ok'], d:'Hecho (v1.6 a v1.9): serie R4, capítulos y mediciones, libro de precios, BC3/PDF/Excel, versión para la subcontrata y ampliaciones. Falta: que DÉDALO proponga las partidas a partir de fotos.'},
+  {n:'4 · Planning y costes (KAIRÓS · HEFESTO)', a:'2027-02-01', b:'2027-03-12', st:['Adelantada · en marcha','ok'], d:'Hecho (v1.5, v1.9 y v1.10): planning por quién ejecuta, partes, costes, almacén, agenda, tareas y vehículos. Falta: el plan de las 7:00 y los partes por WhatsApp.'},
   {n:'5 · Control financiero (PLUTO)', a:'2027-03-08', b:'2027-03-31', st:['Planificada',''], d:'Cierre mensual, cobros por antigüedad, margen por obra y tesorería a 13 semanas.'}
 ];
 const HITOS = [{n:'Verifactu obligatorio (sociedades)', f:'2027-01-01', c:'var(--cian)'}, {n:'Primer cierre mensual', f:'2027-04-05', c:'var(--plasma)'}];
@@ -852,6 +839,7 @@ views['hoja-de-ruta'] = () => {
   const hitos = HITOS.map(h => `<div class="rm-row"><div class="rm-name"><b>${h.n}</b><span class="small muted">${fmt(h.f)}</span></div><div class="rm-track">${grid}<i class="rm-mile" style="left:${pos(h.f)}%;background:${h.c};box-shadow:0 0 10px ${h.c}"></i></div><div class="rm-st"></div></div>`).join('');
   const head = `<div class="rm-row rm-head"><div class="rm-name"></div><div class="rm-track">${meses.map(([m,d]) => `<span class="rm-month" style="left:${pos(d)}%">${m}</span>`).join('')}<span class="rm-month rm-hoy" style="left:${hoy}%">hoy</span></div><div class="rm-st"></div></div>`;
   return `
+  ${panel('Versiones publicadas', versionesLista(1), `<span class="ver-chip">v${esc(VER.v)}</span><span class="muted small">${VERS.length} versiones</span>`)}
   <div class="callout"><b>La facturación con Verifactu va primero</b> porque es la única fase con fecha legal: el 1 de enero de 2027 si R4 es sociedad. Si R4 es autónomo, o si se publica en el BOE el aplazamiento a 2028, el CRM con Gmail pasa delante. Cada fase termina con R4 usándola en una obra real antes de abrir la siguiente.</div>
   ${panel('Plan por fases · diciembre 2026 a abril 2027', `<div class="tbl-wrap"><div class="rm">${head}${rows}${hitos}</div></div>
     <ul class="steps" style="margin-top:14px">${FASES.map(f => `<li><span class="st ${f.st[1] === 'ok' || f.st[1] === 'info' ? 'now' : ''}"></span><span><b>${f.n}</b><br><span class="muted small">${esc(f.d)}</span></span><span></span></li>`).join('')}</ul>`, '<span class="src demo">Propuesta 23 nov</span>')}
@@ -862,12 +850,12 @@ views['hoja-de-ruta'] = () => {
       <li><span class="st"></span><span>Quién de R4 aprueba presupuestos y cierra el mes.</span><span></span></li>
       <li><span class="st"></span><span>Si el cliente ve su diario fotográfico en el portal.</span><span></span></li>
       <li><span class="st"></span><span>IA de los agentes: la propuesta indica Claude; la v1 usa OpenAI (credencial ya existente en n8n).</span><span></span></li>
-      <li><span class="st"></span><span>Acceso del equipo con cuenta de Google (la v1 usa contraseña de Dirección).</span><span></span></li>
+      <li><span class="st done"></span><span>Acceso del equipo con cuenta de Google: hecho en la v1.4 (Dirección aprueba y decide el rol).</span><span class="small muted">Resuelta</span></li>
       <li><span class="st"></span><span>Si «rangos de tiempo» son periodos de imputación, tramos horarios o ambos.</span><span></span></li></ul>`)}
   </div>`;
 };
 
-/* ---- 12 Equipo y accesos · login con Google, Dirección aprueba y asigna rol ---- */
+/* ---- 15 Equipo y clientes · login con Google, Dirección aprueba y asigna rol ---- */
 const avatarU = (u, cls) => u.foto && /^https:\/\//.test(u.foto)
   ? `<span class="avatar ${cls || ''} has-img"><img src="${e2(u.foto)}" alt="" referrerpolicy="no-referrer" loading="lazy" width="44" height="44"></span>`
   : `<span class="avatar ${cls || ''}">${e2(iniciales(u.nombre || u.email))}</span>`;
@@ -934,7 +922,7 @@ views['equipo'] = vistaEquipo;
 
 /* ---------- Punto de información por sección (como en Ágora Hispana) ---------- */
 const INFO = {
-  'mission-control':'R4 de un vistazo: obras aceptadas, pendientes de inicio y en curso; cada solicitud con su recorrido (se acepta o no, visita, presupuesto, obra) y el contacto del cliente a mano; la agenda de hoy del equipo, la actividad de ATLAS y ECO y el mapa de conexiones.',
+  'mission-control':'R4 de un vistazo. Arriba, «ATLAS · control en tiempo real»: lo crítico y lo urgente con un toque para resolverlo, los mensajes según entran, las métricas y cada frente con su estado. Debajo: obras aceptadas, pendientes de inicio y en curso; cada solicitud con su recorrido (se acepta o no, visita, presupuesto, obra); la agenda de hoy y la actividad de los agentes.',
   'crm':'Ficha única de cada cliente, como en Contactos de Apple: busca, abre la ficha y actúa con un toque (WhatsApp, llamar, email). En Embudo mueves oportunidades arrastrando con el dedo; en Inmuebles controlas la alerta IEE.',
   'bandeja':'Todo lo que entra por Gmail (ECO) y WhatsApp (ATLAS). ECO resume cada correo, extrae los datos del cliente y los envía al WhatsApp de Dirección. Aquí puedes corregirlos o reenviarlos.',
   'presupuestos':'Fase 3 · DÉDALO propone partidas del catálogo de R4 a partir de fotos y mediciones; el técnico ajusta y Dirección aprueba. Datos de ejemplo.',
@@ -951,13 +939,48 @@ const INFO = {
 
 /* ---------- navegación y cabecera ---------- */
 const nav = document.getElementById('nav');
-nav.innerHTML = sections.map(s=>`<a href="#${s.id}" data-id="${s.id}"><span class="code">${s.code}</span><span class="name">${s.name}${s.id === 'equipo' ? '<span class="nbadge" id="eq-badge" hidden></span>' : ''}</span><span class="sub">${s.sub}</span></a>`).join('');
+nav.innerHTML = sections.map(s=>`<a href="#${s.id}" data-id="${s.id}"><span class="code">${s.code}</span><span class="name">${s.name}${s.id === 'equipo' ? '<span class="nbadge" id="eq-badge" hidden></span>' : s.id === 'vehiculos' ? '<span class="nbadge" id="veh-badge" hidden></span>' : ''}</span><span class="sub">${s.sub}</span></a>`).join('');
 const currentSection = () => {
   const id = (location.hash || '').slice(1);
   const s0 = sections.find(s => s.id === id);
   if (s0 && navVisible(s0.id)) return s0;
   return sections.find(s => s.id === (navVisible('mission-control') ? 'mission-control' : 'mi-jornada')) || sections[0];
 };
+
+/* ---------- Versiones: una sola fuente (versiones.js) para el pie, la barra lateral, «Novedades» y Hoja de ruta ---------- */
+const VERS = window.R4_VERSIONES || [], VER = VERS[0] || { v: '', fecha: '', titulo: '', resumen: '', cambios: [], secciones: [] };
+const fechaLarga = f => f ? new Date(f + 'T12:00:00').toLocaleDateString('es-ES', { day: 'numeric', month: 'long', year: 'numeric' }) : '';
+// lista de versiones; las «abiertas» primeras enseñan sus cambios, el resto se despliega
+function versionesLista(abiertas){
+  if (!VERS.length) return '<p class="muted" style="margin:0">Sin historial de versiones.</p>';
+  return `<ol class="ver-tl">${VERS.map((x, i) => { const secs = (x.secciones || []).filter(id => navVisible(id) && sections.some(z => z.id === id));
+    const cuerpo = `<ul>${(x.cambios || []).map(c => `<li>${esc(c)}</li>`).join('')}</ul>${secs.length ? `<p class="ver-secs small"><span class="muted">Dónde verlo:</span> ${secs.map(id => `<a class="link" href="#${id}">${esc(sections.find(z => z.id === id).name)}</a>`).join(' · ')}</p>` : ''}`;
+    return `<li class="${i === 0 ? 'actual' : ''}"><div class="ver-cab"><span class="ver-chip">v${esc(x.v)}</span><b>${esc(x.titulo)}</b>${i === 0 ? pill('Versión actual', 'ok') : ''}<time class="muted small" datetime="${esc(x.fecha)}">${esc(fechaLarga(x.fecha))}</time></div>
+      <p class="ver-res">${esc(x.resumen)}</p>${i < abiertas ? cuerpo : `<details><summary>Qué trajo</summary>${cuerpo}</details>`}</li>`; }).join('')}</ol>`;
+}
+// aviso de versión nueva: una vez por navegador, hasta que se abre «Novedades» o se pulsa «Entendido»
+function novedadVersion(){
+  if (!VER.v || store.get('version', null) === VER.v) return '';
+  return `<div class="callout ver-nueva" id="ver-nueva" role="status"><span class="ver-chip">v${esc(VER.v)}</span><span class="ver-tx"><b>Versión nueva · ${esc(VER.titulo)}</b><span>${esc(VER.resumen)}</span></span>
+    <span class="row"><button class="btn sm primary" type="button" data-ver-abrir aria-haspopup="dialog">Ver novedades</button><button class="btn sm" type="button" data-ver-ok>Entendido</button></span></div>`;
+}
+function versionVista(){ if (store.get('version', null) !== VER.v){ store.set('version', VER.v); return true; } return false; }
+function abrirVersiones(){
+  let dlg = document.getElementById('ver-dlg');
+  if (!dlg){ dlg = document.createElement('dialog'); dlg.id = 'ver-dlg'; dlg.className = 'ver-dlg'; dlg.setAttribute('aria-labelledby', 'ver-dlg-t'); document.body.appendChild(dlg);
+    dlg.addEventListener('click', e => { if (e.target === dlg || e.target.closest('[data-ver-cerrar]') || e.target.closest('a[href^="#"]')) dlg.close(); });
+    dlg.addEventListener('close', () => { document.body.classList.remove('con-modal'); }); }
+  dlg.innerHTML = `<header><div><span class="ver-ey">Plataforma R4 · Holocontrol</span><h2 id="ver-dlg-t">Versiones y novedades</h2></div><button class="btn sm" type="button" data-ver-cerrar>Cerrar</button></header><div class="ver-cuerpo">${versionesLista(2)}</div>`;
+  const nueva = versionVista();
+  if (dlg.showModal){ if (!dlg.open) dlg.showModal(); } else dlg.setAttribute('open', '');
+  document.body.classList.add('con-modal');
+  if (nueva) render();
+}
+document.addEventListener('click', e => {
+  const t = e.target.closest && e.target.closest('[data-ver-abrir],[data-ver-ok]'); if (!t) return;
+  if (t.dataset.verOk !== undefined){ versionVista(); render(); return; }
+  abrirVersiones();
+});
 
 function updateChrome(){
   const sec = currentSection();
@@ -971,13 +994,19 @@ function updateChrome(){
   document.body.dataset.modo = esCliente() ? 'cliente' : '';
   const nPend = esDireccion() ? (D().usuarios || []).filter(u => u.estado === 'pendiente').length : 0;
   const bdg = document.getElementById('eq-badge'); if (bdg){ bdg.hidden = !nPend; bdg.textContent = nPend; bdg.title = nPend + ' solicitud(es) de acceso pendiente(s)'; }
+  const V = window.R4 && window.R4.V, nVeh = V && navVisible('vehiculos') ? V.avisos().filter(a => a.estado === 'vencido').length : 0, nProx = V && navVisible('vehiculos') ? V.avisos().length - nVeh : 0;
+  const bv = document.getElementById('veh-badge'); if (bv){ bv.hidden = !(nVeh + nProx); bv.textContent = nVeh || nProx; bv.classList.toggle('aviso', !nVeh); bv.title = nVeh ? nVeh + ' aviso(s) de vehículos vencido(s)' : nProx + ' aviso(s) de vehículos próximo(s)'; }
   document.getElementById('plat-state').textContent = isLive() ? 'ATLAS y ECO conectados' : 'modo demostración';
   document.getElementById('plat-dot').className = 'dot' + (isLive() ? '' : ' off');
   const u = live.user || {};
   document.getElementById('who').textContent = live.authed ? ((u.via === 'password' ? 'Dirección (emergencia)' : (u.nombre || u.email || '')) + ' · ' + rolNom(rolActual())) : (live.demoRol ? 'Demostración · ' + rolNom(live.demoRol) : 'Invitado');
-  document.getElementById('foot').textContent = isLive()
-    ? 'Plataforma R4 v1.9 · Holocontrol · Solicitudes, agenda y tareas, obras por subcontrata y planning. Datos reales de Postgres: CRM, Bandeja, Presupuestos, Obras, Planning, Costes, Almacén y certificaciones. Finanzas y el envío a la AEAT siguen de ejemplo hasta su fase.'
-    : 'Plataforma R4 v1.9 · Holocontrol en modo demostración: clientes, obras, personas e importes son de ejemplo. Los datos reales se ven al entrar con Google.';
+  const pie = document.getElementById('foot'), pk = VER.v + (isLive() ? ':vivo' : ':demo');
+  if (pie.dataset.k !== pk){ pie.dataset.k = pk;
+    pie.innerHTML = `<button type="button" class="link ver-pie" data-ver-abrir aria-haspopup="dialog">Plataforma R4 v${esc(VER.v)} · ${esc(VER.titulo)}</button> · ` + esc(isLive()
+      ? 'Holocontrol. Datos reales de Postgres: CRM, Bandeja, Presupuestos, Obras, Planning, Costes, Almacén, Vehículos y certificaciones. Finanzas y el envío a la AEAT siguen de ejemplo hasta su fase.'
+      : 'Holocontrol en modo demostración: clientes, obras, personas e importes son de ejemplo. Los datos reales se ven al entrar con Google.'); }
+  const vn = document.getElementById('ver-num'); if (vn) vn.textContent = 'v' + VER.v;
+  const vp = document.getElementById('ver-punto'); if (vp) vp.hidden = store.get('version', null) === VER.v;
 }
 function render(){
   const sec = currentSection();
@@ -1207,20 +1236,21 @@ view.addEventListener('pointerup', endDrag); view.addEventListener('pointercance
 
 /* ---------- Cristal que responde al toque ---------- */
 document.addEventListener('pointermove', e => {
-  const el = e.target.closest && e.target.closest('.btn,.panel,.kpi,.node-card,.deal,.agent-card'); if (!el) return;
+  const el = e.target.closest && e.target.closest('.btn,.panel,.kpi,.cristal,.deal,.agent-card'); if (!el) return;
   const r = el.getBoundingClientRect(); if (!r.width) return;
   el.style.setProperty('--px', ((e.clientX - r.left) * 100 / r.width).toFixed(1) + '%');
   el.style.setProperty('--py', ((e.clientY - r.top) * 100 / r.height).toFixed(1) + '%');
 }, { passive: true });
 document.addEventListener('pointerdown', e => {
-  const el = e.target.closest && e.target.closest('.btn,.kpi,.node-card,.deal,.agent-card'); if (!el) return;
+  const el = e.target.closest && e.target.closest('.btn,.kpi,.cristal,.deal,.agent-card'); if (!el) return;
   el.style.setProperty('--toque', '1'); setTimeout(() => el.style.setProperty('--toque', '0'), 240);
 }, { passive: true });
 
 /* ---------- arranque y refresco ---------- */
 (() => { const q = new URLSearchParams(location.search); const a = q.get('acceso'); if (a){ live.acceso = Object.prototype.hasOwnProperty.call(ACCESO_MSG, a) ? a : 'error'; history.replaceState(null, '', location.pathname + '#acceso'); } })();
 window.R4 = { sections, views, INFO, live, DEMO, D, cfg, act, demoHooks, api, loadData, render, toast, panel, pill, prog, esc, e2, eur, eur2,
-  fmtFecha, fmtHora, iniciales, srcTag, liveBanner, isLive, rolActual, esDireccion, esCliente, rolNom, ROLES, clientesDe, TZ, ICO, avatarU, store, urgCls, yoEmail, puedeEditar };
+  fmtFecha, fmtHora, iniciales, srcTag, liveBanner, isLive, rolActual, esDireccion, esCliente, rolNom, ROLES, clientesDe, TZ, ICO, avatarU, store, urgCls, yoEmail, puedeEditar,
+  navVisible, versiones: VERS, version: VER.v, abrirVersiones };
 // La primera pintada espera a que estén cargados todos los módulos (gestion, presupuestos, agenda…): antes, si el temporizador
 // se adelantaba a un script, faltaban sus vistas y el arranque se quedaba a medias.
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', arranque); else setTimeout(arranque, 0);

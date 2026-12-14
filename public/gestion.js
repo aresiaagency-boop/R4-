@@ -45,7 +45,8 @@ const MATRIZ = {
   presupuestos: ['direccion', 'tecnico', 'comercial'], precios: ['direccion', 'tecnico'], certificar: ['direccion', 'tecnico', 'administracion'],
   aprobar: ['direccion'], facturar: ['direccion'], config: ['direccion'], accesos: ['direccion'],
   ver_agenda: ['direccion', 'tecnico', 'comercial', 'administracion', 'encargado'], agenda: ['direccion', 'tecnico', 'comercial', 'administracion', 'encargado'],
-  agenda_todos: ['direccion', 'administracion'], tareas: ['direccion', 'tecnico', 'administracion', 'encargado']
+  agenda_todos: ['direccion', 'administracion'], tareas: ['direccion', 'tecnico', 'administracion', 'encargado'],
+  ver_vehiculos: ['direccion', 'tecnico', 'administracion', 'encargado'], vehiculos: ['direccion', 'administracion']
 };
 const perm = (k) => isLive() ? !!((D().permisos || {})[k]) : (MATRIZ[k] || []).includes(rolActual());
 const CAT = { material: 'Material', gasolina: 'Gasolina', mano_obra: 'Mano de obra', subcontrata: 'Subcontrata', alquiler: 'Alquiler', nomina_estructura: 'Nómina de estructura', seguro: 'Seguro', prevencion: 'Prevención de riesgos', oficina: 'Oficina', vehiculo: 'Vehículos', herramientas: 'Herramientas', otros: 'Otros' };
@@ -289,7 +290,7 @@ function recalcDemo() {
 let nid = 1000;
 recalcDemo();
 R.G = { perm, num, n1, pc, numES, cantidad, opts, clienteOpts, obraOpts, segs, hoyISO, addDias, fmtD, fmtDc, obraDe, EST_PRES, EST_OBRA, totalesPres, lineasDe, serieSiguiente, recalcDemo, vacio, ui, cuad,
-  laborables, diasLab, difDias, ejecPill, planPill, pendInicio, iso, ir: (h) => (location.hash === h ? render() : (location.hash = h)), nid: () => nid++ };
+  laborables, diasLab, difDias, ejecPill, planPill, pendInicio, iso, aBase64, ir: (h) => (location.hash === h ? render() : (location.hash = h)), nid: () => nid++ };
 R.demoHooks.push((p, d) => {
   const quien = rolNom(rolActual());
   const ok = (r) => { recalcDemo(); return r || {}; };
@@ -383,6 +384,8 @@ function jornadaHoy() {
   // v1.9: obras aceptadas sin planificar, tareas de obra que vencen y visitas por agendar
   if (perm('obras')) obras.filter((o) => pendInicio(o) && !o.fecha_inicio).forEach((o) => t.unshift(['warn', `Planificar la obra ${o.codigo}`, o.titulo + ' · aceptada y sin día de inicio', 'data-go="#planning"', 'Planificar']));
   if (perm('tareas')) (d.tareas || []).filter((x) => x.estado === 'pendiente' && x.fecha_limite && String(x.fecha_limite).slice(0, 10) <= hoy).forEach((x) => { const o = obraDe(x.obra_id); t.push([String(x.fecha_limite).slice(0, 10) < hoy ? 'crit' : 'warn', x.texto, (o ? 'Obra ' + o.codigo + ' · ' : '') + (String(x.fecha_limite).slice(0, 10) < hoy ? 'vencía el ' + fmtD(x.fecha_limite) : 'para hoy'), 'data-j-tab="tareas"', 'Tareas']); });
+  // v1.10 · avisos de los vehículos (aceite, filtros, ITV, seguro…): vencidos y próximos
+  if (R.V && perm('ver_vehiculos')) R.V.avisos().forEach((x) => t.push([x.estado === 'vencido' ? 'crit' : 'warn', `${R.V.mat(x.v.matricula)} · ${x.nombre}`, R.V.nombre(x.v) + ' · ' + R.V.frase(x), `data-veh="${Number(x.v.id)}" data-veh-ir="avisos"`, 'Ver']));
   return `
   <section class="panel jornada-hola"><div class="body"><div><span class="small muted">${new Date().toLocaleDateString('es-ES', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'Europe/Madrid' })}</span>
     <h2>Hola${u.nombre ? ', ' + e2(String(u.nombre).split(' ')[0]) : ''}</h2><p class="muted" style="margin:0">${esc(rolNom(rol))} · ${t.length ? t.length + ' tarea' + (t.length > 1 ? 's' : '') + ' pendientes' : 'todo al día'}</p></div>
